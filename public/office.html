@@ -26,8 +26,8 @@ async function start() {
   if (!me || me.role !== 'admin') { root.innerHTML = '<p>This page is for Big Hands office staff only. <a href="/account">Go to my account</a></p>'; return; }
   const { data } = await sb.from('settings').select('key, value');
   settings = Object.fromEntries((data || []).map((r) => [r.key, r.value]));
-  root.innerHTML = `<div class="tabs"><button data-tab="orders" class="active">Orders</button><button data-tab="enquiries">Enquiries</button><button data-tab="customers">Customers</button><button data-tab="jobs">Installer jobs</button><button data-tab="tradies">Tradies</button><button data-tab="settings">Settings</button></div><div id="tab"></div>`;
-  const tabs = { orders: renderOrders, enquiries: renderEnquiries, customers: renderCustomers, jobs: renderJobs, tradies: renderTradies, settings: renderSettings };
+  root.innerHTML = `<div class="tabs"><button data-tab="orders" class="active">Orders</button><button data-tab="enquiries">Enquiries</button><button data-tab="customers">Customers</button><button data-tab="jobs">Installer jobs</button><button data-tab="tradies">Tradies</button><button data-tab="staff">Staff</button><button data-tab="settings">Settings</button></div><div id="tab"></div>`;
+  const tabs = { orders: renderOrders, enquiries: renderEnquiries, customers: renderCustomers, jobs: renderJobs, tradies: renderTradies, staff: renderStaff, settings: renderSettings };
   root.querySelectorAll('[data-tab]').forEach((b) => b.onclick = () => {
     root.querySelectorAll('[data-tab]').forEach((x) => x.classList.toggle('active', x === b));
     currentTab = b.dataset.tab; tabs[b.dataset.tab]();
@@ -309,33 +309,81 @@ async function renderTradies() {
   if (seq !== tabSeq) return;
   if (error) { tab.innerHTML = `<p class="error">${esc(friendlyError(error))}</p>`; return; }
   const byEmail = Object.fromEntries((profiles || []).map((p) => [p.email, p]));
+  const tradies = roles.filter((r) => r.role === 'tradie');
   tab.innerHTML = `
     <form class="form" id="add" style="max-width:640px">
-      <div><label for="t-email">Email</label><input id="t-email" type="email" required placeholder="tradie@example.com"></div>
-      <div><label for="t-role">Access</label><select id="t-role"><option value="tradie">Tradie (jobs board)</option><option value="admin">Office staff</option></select></div>
-      <div class="full"><button class="btn">Add</button> <span class="muted">They then create an account (or log in) at <a href="/tradie">/tradie</a> with this email. Their ${esc(settings.trial_days || 30)}-day free trial starts when their account is active.</span></div>
+      <div class="full"><label for="t-email">Add a tradie by email</label><input id="t-email" type="email" required placeholder="tradie@example.com"></div>
+      <div class="full"><button class="btn">Add tradie</button> <span class="muted">They then create an account (or log in) at <a href="/tradie">/tradie</a> with this email. Their ${esc(settings.trial_days || 30)}-day free trial starts when their account is active.</span></div>
     </form>
-    <div class="table-scroll" style="margin-top:20px"><table class="admin"><thead><tr><th>Email</th><th>Access</th><th>Account</th><th>Free trial</th><th></th></tr></thead><tbody>
-      ${roles.map((r) => { const p = byEmail[r.email]; const t = r.role === 'tradie' ? trialSummary(p, jobs || []) : null; return `<tr><td>${esc(r.email)}</td><td>${r.role === 'admin' ? 'Office' : 'Tradie'}</td>
-        <td>${p ? `${esc(p.business_name || p.full_name || '')}${p.phone ? '<br>' + esc(p.phone) : ''}${p.abn ? '<br>ABN ' + esc(p.abn) : ''}` : '<span class="muted">Not signed up yet</span>'}</td>
+    <div class="table-scroll" style="margin-top:20px"><table class="admin"><thead><tr><th>Email</th><th>Account</th><th>Free trial</th><th></th></tr></thead><tbody>
+      ${tradies.map((r) => { const p = byEmail[r.email]; const t = trialSummary(p, jobs || []); return `<tr><td>${esc(r.email)}</td>
+        <td>${p ? `${esc(p.business_name || p.full_name || '')}${p.phone ? '<br>' + esc(p.phone) : ''}${p.abn ? '<br>ABN ' + esc(p.abn) : ''}${p.trades ? '<br><span class="muted">' + esc(p.trades) + '</span>' : ''}` : '<span class="muted">Not signed up yet</span>'}</td>
         <td>${t ? `<span class="status ${t.daysLeft > 7 ? 'open' : t.daysLeft > 0 ? 'due' : 'closed'}">${t.daysLeft > 0 ? t.daysLeft + ' days left' : 'Trial ended'}</span><br>
             <span class="muted">Ends ${t.end.toLocaleDateString('en-AU')}</span><br>${t.accepted} accepted · ${t.won} won${t.wonValue ? ' · ' + money(t.wonValue) : ''}<br>
             ${t.daysLeft <= 7 ? `<a class="btn" style="padding:6px 10px;font-size:12px;margin-top:6px" href="${trialEmail(p, t)}">✉ Email trial summary</a>` : `<a href="${trialEmail(p, t)}" style="font-size:13px">Preview summary email</a>`}`
-          : (r.role === 'tradie' ? '<span class="muted">Starts when they sign up</span>' : '—')}</td>
-        <td><button class="remove" data-remove="${esc(r.email)}">Remove</button></td></tr>`; }).join('')}
+          : '<span class="muted">Starts when they sign up</span>'}</td>
+        <td><button class="remove" data-remove="${esc(r.email)}">Remove</button></td></tr>`; }).join('') || '<tr><td colspan="4">No tradies yet.</td></tr>'}
     </tbody></table></div>
     <p class="muted">“✉ Email trial summary” appears in the last week of each trial and opens a ready-to-send email in your email app. Fill in the monthly price before sending.</p>`;
   document.getElementById('add').onsubmit = async (e) => {
     e.preventDefault();
     const email = document.getElementById('t-email').value.trim().toLowerCase();
-    const { error } = await sb.from('staff_roles').upsert({ email, role: document.getElementById('t-role').value });
+    const existing = roles.find((r) => r.email === email);
+    if (existing && existing.role === 'admin') return alert(`${email} is office staff. Remove them on the Staff tab first if they should be a tradie instead.`);
+    const { error } = await sb.from('staff_roles').upsert({ email, role: 'tradie' });
     if (error) return alert(friendlyError(error));
-    toast('Added'); renderTradies();
+    toast('Tradie added'); renderTradies();
   };
   tab.querySelectorAll('[data-remove]').forEach((b) => b.onclick = async () => {
-    if (!confirm(`Remove access for ${b.dataset.remove}?`)) return;
+    if (!confirm(`Remove jobs board access for ${b.dataset.remove}?`)) return;
     const { error } = await sb.from('staff_roles').delete().eq('email', b.dataset.remove);
     if (error) alert(friendlyError(error)); renderTradies();
+  });
+}
+
+/* ================= Staff (office logins) ================= */
+async function renderStaff() {
+  const tab = document.getElementById('tab'), seq = ++tabSeq;
+  tab.innerHTML = 'Loading…';
+  const [{ data: roles, error }, { data: profiles }, s] = await Promise.all([
+    sb.from('staff_roles').select('*').order('added_at'),
+    sb.from('profiles').select('email, full_name, phone, created_at').eq('role', 'admin'),
+    Auth.session(),
+  ]);
+  if (seq !== tabSeq) return;
+  if (error) { tab.innerHTML = `<p class="error">${esc(friendlyError(error))}</p>`; return; }
+  const me = (s.user.email || '').toLowerCase();
+  const byEmail = Object.fromEntries((profiles || []).map((p) => [p.email, p]));
+  const staff = roles.filter((r) => r.role === 'admin');
+  tab.innerHTML = `
+    <form class="form" id="add-staff" style="max-width:640px">
+      <div class="full"><label for="s-email">Give a staff member an office login</label><input id="s-email" type="email" required placeholder="name@bighandsbuildingsupplies.com.au"></div>
+      <div class="full"><button class="btn">Add staff member</button> <span class="muted">They then click <strong>Create account</strong> at <a href="/account">/account</a> with this email (or log out and back in if they already have an account).</span></div>
+    </form>
+    <div class="table-scroll" style="margin-top:20px"><table class="admin"><thead><tr><th>Email</th><th>Name</th><th>Login</th><th></th></tr></thead><tbody>
+      ${staff.map((r) => { const p = byEmail[r.email]; return `<tr><td>${esc(r.email)}${r.email === me ? ' <span class="muted">(you)</span>' : ''}</td>
+        <td>${p ? esc(p.full_name || '') + (p.phone ? '<br>' + esc(p.phone) : '') : ''}</td>
+        <td>${p ? '<span class="status paid">Active</span>' : '<span class="status due">Not signed up yet</span>'}<br><span class="muted">Added ${new Date(r.added_at).toLocaleDateString('en-AU')}</span></td>
+        <td>${r.email === me ? '<span class="muted">—</span>' : `<button class="remove" data-remove-staff="${esc(r.email)}">Remove</button>`}</td></tr>`; }).join('')}
+    </tbody></table></div>
+    <p class="muted">Office staff can see all orders, customers, enquiries and installer jobs, and add or remove other staff and tradies. You can’t remove your own access.</p>`;
+  document.getElementById('add-staff').onsubmit = async (e) => {
+    e.preventDefault();
+    const email = document.getElementById('s-email').value.trim().toLowerCase();
+    const existing = roles.find((r) => r.email === email);
+    if (existing && existing.role === 'admin') return alert(`${email} already has an office login.`);
+    if (existing && existing.role === 'tradie' && !confirm(`${email} is currently a tradie. Make them office staff instead? They’ll lose the tradie jobs board.`)) return;
+    const { error } = await sb.from('staff_roles').upsert({ email, role: 'admin' });
+    if (error) return alert(friendlyError(error));
+    toast('Staff member added'); renderStaff();
+  };
+  tab.querySelectorAll('[data-remove-staff]').forEach((b) => b.onclick = async () => {
+    const email = b.dataset.removeStaff;
+    if (email === me) return;
+    if (staff.length <= 1) return alert('There must be at least one office login.');
+    if (!confirm(`Remove office access for ${email}? Their account becomes a normal customer account.`)) return;
+    const { error } = await sb.from('staff_roles').delete().eq('email', email);
+    if (error) alert(friendlyError(error)); renderStaff();
   });
 }
 
