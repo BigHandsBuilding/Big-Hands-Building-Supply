@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>My Account – Big Hands Building Supply</title>
+<meta name="robots" content="noindex">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Karla:wght@400;600&family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/styles.css"><script src="/app.js"></script><script src="/vendor/supabase.js"></script><script src="/auth.js"></script>
+</head><body>
+<div class="page-head"><div class="wrap">
+  <div class="crumbs"><a href="/">Home</a> / My Account</div>
+  <h1 id="title">My Account</h1>
+  <p class="muted" id="subtitle" style="margin:0"></p>
+</div></div>
+<section><div class="wrap" id="root">Loading…</div></section>
+<script>
+const root = document.getElementById('root');
+let tabSeq = 0; // ignore results from a tab the user has already left
+
+async function start() {
+  // Password reset link lands here: let them choose a new password.
+  if (qs('reset')) {
+    const s = await Auth.session();
+    if (s) return renderNewPassword();
+  }
+  const s = await Auth.session();
+  if (!s) return renderLogin(root, { onDone: start, intro: 'View your orders, request an installer, and manage your details.' });
+  renderAccount();
+}
+
+function renderNewPassword() {
+  root.innerHTML = `<div class="contact-card" style="max-width:520px;margin:0 auto"><h2 style="margin-top:0">Choose a new password</h2>
+    <form class="form" id="np" style="grid-template-columns:1fr"><div><label for="np-pass">New password</label><input id="np-pass" type="password" minlength="6" required autocomplete="new-password"></div>
+    <p id="np-msg" class="error"></p><button class="btn">Save password</button></form></div>`;
+  document.getElementById('np').onsubmit = async (e) => {
+    e.preventDefault();
+    const { error } = await sb.auth.updateUser({ password: document.getElementById('np-pass').value });
+    if (error) return document.getElementById('np-msg').textContent = friendlyError(error);
+    history.replaceState(null, '', '/account'); renderAccount();
+  };
+}
+
+async function renderAccount() {
+  const p = await Auth.profile();
+  if (!p) { root.innerHTML = '<p>We couldn’t load your account. Please <a href="#" onclick="Auth.signOut()">log out</a> and back in.</p>'; return; }
+  document.getElementById('title').textContent = `G’day${p.full_name ? ', ' + p.full_name.split(' ')[0] : ''}`;
+  document.getElementById('subtitle').textContent = p.email;
+  const roleLinks = p.role === 'tradie' ? '<a class="btn" href="/tradie">Open the jobs board →</a>' :
+                    p.role === 'admin' ? '<a class="btn" href="/office">Open the office dashboard →</a>' : '';
+  root.innerHTML = `
+    ${roleLinks ? `<p>${roleLinks}</p>` : ''}
+    <div class="tabs"><button data-tab="orders" class="active">My orders</button><button data-tab="jobs">Installer requests</button><button data-tab="details">My details</button></div>
+    <div id="tab"></div>
+    <p style="margin-top:32px"><button class="btn ghost" onclick="Auth.signOut()">Log out</button></p>`;
+  const tabs = { orders: renderOrders, jobs: renderJobs, details: () => renderDetails(p) };
+  root.querySelectorAll('[data-tab]').forEach((b) => b.onclick = () => {
+    root.querySelectorAll('[data-tab]').forEach((x) => x.classList.toggle('active', x === b));
+    tabs[b.dataset.tab]();
+  });
+  const start = location.hash === '#jobs' ? 'jobs' : 'orders';
+  root.querySelector(`[data-tab=${start}]`).click();
+}
+
+async function renderOrders() {
+  const tab = document.getElementById('tab'), seq = ++tabSeq;
+  tab.innerHTML = 'Loading your orders…';
+  try {
+    const s = await Auth.session();
+    const res = await fetch('/api/my-orders', { headers: { Authorization: 'Bearer ' + s.access_token } });
+    const data = await res.json();
+    if (seq !== tabSeq) return;
+    if (!res.ok) throw new Error(data.error || 'Could not load orders');
+    if (!data.orders.length) { tab.innerHTML = '<p>No orders yet for this email address. <a href="/shop">Start shopping →</a></p><p class="muted">Orders are matched to the email you used at checkout.</p>'; return; }
+    tab.innerHTML = data.orders.map((o) => `
+      <div class="list-card">
+        <h3>Order ${esc(o.reference)} <span class="status ${esc(o.statusClass)}">${esc(o.status)}</span></h3>
+        <div class="meta"><span>${new Date(o.date * 1000).toLocaleDateString('en-AU', { day: 'numeric', month: 'short', year: 'numeric' })}</span><span>${esc(o.payment)}</span><span><strong>${money(o.total)}</strong></span></div>
+        <ul style="margin:0;padding-left:20px">${o.items.map((i) => `<li>${i.quantity} × ${esc(i.description)}</li>`).join('')}</ul>
+        <p style="margin:10px 0 0"><a href="/post-job?order=${encodeURIComponent(o.reference)}">Need someone to install this? Request an installer →</a></p>
+      </div>`).join('') + '<p class="muted">Orders are matched to the email you used at checkout.</p>';
+  } catch (e) { if (seq === tabSeq) tab.innerHTML = `<p class="error">${esc(e.message)}</p>`; }
+}
+
+async function renderJobs() {
+  const tab = document.getElementById('tab'), seq = ++tabSeq;
+  tab.innerHTML = 'Loading…';
+  const { data: jobs, error } = await sb.from('jobs').select('*, job_contacts(*), tradie:profiles!jobs_tradie_id_fkey(full_name, business_name, phone, email)').order('created_at', { ascending: false });
+  if (seq !== tabSeq) return;
+  if (error) { tab.innerHTML = `<p class="error">${esc(friendlyError(error))}</p>`; return; }
+  tab.innerHTML = `<p><a class="btn" href="/post-job">+ Request an installer</a></p>` + (jobs.length ? jobs.map((j) => `
+    <div class="list-card">
+      <h3>${esc(j.title)} <span class="status ${j.status}">${j.status === 'claimed' ? 'Accepted' : esc(j.status)}</span></h3>
+      <div class="meta"><span>${esc(j.category)}</span><span>${esc(j.suburb)} ${esc(j.postcode)}</span>${j.budget != null ? `<span>Budget ${money(+j.budget)}</span>` : ''}<span>Posted ${new Date(j.created_at).toLocaleDateString('en-AU')}</span></div>
+      <p style="margin:0 0 6px;white-space:pre-line">${esc(j.description)}</p>
+      ${j.status === 'claimed' && j.tradie ? `<div class="contact-reveal"><strong>Accepted by ${esc(j.tradie.business_name || j.tradie.full_name || 'a tradie')}</strong><br>
+        ${j.tradie.full_name ? esc(j.tradie.full_name) + ' · ' : ''}${j.tradie.phone ? `<a href="tel:${esc(j.tradie.phone)}">${esc(j.tradie.phone)}</a> · ` : ''}<a href="mailto:${esc(j.tradie.email)}">${esc(j.tradie.email)}</a><br>
+        <span class="muted">They’ll contact you to arrange a quote. Any agreement is directly between you and the tradie — see our <a href="/connection-terms">connection terms</a>.</span></div>` : ''}
+      ${j.status === 'open' ? `<p class="muted" style="margin:6px 0 0">Waiting for a tradie to accept. <button class="remove" data-close="${j.id}">Withdraw request</button></p>` : ''}
+    </div>`).join('') : '<p>You haven’t requested an installer yet.</p>');
+  tab.querySelectorAll('[data-close]').forEach((b) => b.onclick = async () => {
+    if (!confirm('Withdraw this installer request?')) return;
+    const { error } = await sb.rpc('close_job', { p_job_id: +b.dataset.close });
+    if (error) alert(friendlyError(error)); renderJobs();
+  });
+}
+
+function renderDetails(p) {
+  const tab = document.getElementById('tab'); ++tabSeq;
+  const tradie = p.role === 'tradie';
+  tab.innerHTML = `<form class="form" id="det" style="max-width:640px">
+    <div><label for="d-name">Full name</label><input id="d-name" value="${esc(p.full_name || '')}"></div>
+    <div><label for="d-phone">Phone</label><input id="d-phone" type="tel" value="${esc(p.phone || '')}"></div>
+    ${tradie ? `<div><label for="d-biz">Business name</label><input id="d-biz" value="${esc(p.business_name || '')}"></div>
+    <div><label for="d-abn">ABN</label><input id="d-abn" value="${esc(p.abn || '')}"></div>
+    <div class="full"><label for="d-trades">Trades / services</label><input id="d-trades" value="${esc(p.trades || '')}" placeholder="e.g. Carports, decking, roofing"></div>` : ''}
+    <div class="full"><p id="d-msg" class="stock"></p><button class="btn">Save details</button></div></form>`;
+  document.getElementById('det').onsubmit = async (e) => {
+    e.preventDefault();
+    const upd = { full_name: document.getElementById('d-name').value.trim(), phone: document.getElementById('d-phone').value.trim() };
+    if (tradie) Object.assign(upd, { business_name: document.getElementById('d-biz').value.trim(), abn: document.getElementById('d-abn').value.trim(), trades: document.getElementById('d-trades').value.trim() });
+    const { error } = await sb.from('profiles').update(upd).eq('id', p.id);
+    document.getElementById('d-msg').className = error ? 'error' : 'stock';
+    document.getElementById('d-msg').textContent = error ? friendlyError(error) : 'Saved ✔';
+  };
+}
+
+start();
+</script>
+</body></html>

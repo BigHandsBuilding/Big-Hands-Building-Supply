@@ -1,0 +1,97 @@
+// Accounts (customers, tradies, office) via Supabase. Load after /vendor/supabase.js and /app.js.
+// The publishable key is safe to expose: what each user can see is enforced by the database's security rules.
+const SUPABASE_URL = 'https://aynhkquiqziiyzpadqme.supabase.co';
+const SUPABASE_KEY = 'sb_publishable__WDdYGSR175rQKCWMEkbsQ_20hH5azp';
+const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+
+const Auth = {
+  async session() { return (await sb.auth.getSession()).data.session; },
+  async profile() {
+    const s = await Auth.session();
+    if (!s) return null;
+    const { data } = await sb.from('profiles').select('*').eq('id', s.user.id).single();
+    return data;
+  },
+  async signOut() { await sb.auth.signOut(); location.href = '/account'; },
+};
+
+// Turn database/auth errors into plain messages.
+function friendlyError(e) {
+  const m = (e && (e.message || e.error_description)) || String(e);
+  if (/Invalid login credentials/i.test(m)) return 'Email or password is incorrect.';
+  if (/Email not confirmed/i.test(m)) return 'Please confirm your email first — check your inbox for the link we sent.';
+  if (/User already registered/i.test(m)) return 'An account with this email already exists. Try logging in instead.';
+  if (/rate limit/i.test(m)) return 'Too many attempts. Please wait a few minutes and try again.';
+  if (/Password should be/i.test(m)) return 'Password must be at least 6 characters.';
+  return m;
+}
+
+// Login / sign-up form. Calls onDone() after a successful login.
+function renderLogin(el, { title = 'Log in to your account', intro = '', onDone } = {}) {
+  el.innerHTML = `
+    <div class="contact-card" style="max-width:520px;margin:0 auto">
+      <h2 style="margin-top:0" id="auth-title">${esc(title)}</h2>
+      ${intro ? `<p class="muted">${intro}</p>` : ''}
+      <div class="chips" role="tablist">
+        <a href="#" class="chip active" data-mode="login">Log in</a>
+        <a href="#" class="chip" data-mode="signup">Create account</a>
+        <a href="#" class="chip" data-mode="reset">Forgot password</a>
+      </div>
+      <form class="form" id="auth-form" style="grid-template-columns:1fr">
+        <div class="su" hidden><label for="a-name">Full name</label><input id="a-name" autocomplete="name"></div>
+        <div class="su" hidden><label for="a-phone">Phone</label><input id="a-phone" type="tel" autocomplete="tel"></div>
+        <div><label for="a-email">Email</label><input id="a-email" type="email" required autocomplete="email"></div>
+        <div class="pw"><label for="a-pass">Password</label><input id="a-pass" type="password" minlength="6" required autocomplete="current-password"></div>
+        <p id="a-msg" class="error" style="margin:0"></p>
+        <button class="btn" id="a-btn">Log in</button>
+      </form>
+    </div>`;
+  let mode = 'login';
+  const $ = (s) => el.querySelector(s);
+  el.querySelectorAll('[data-mode]').forEach((a) => a.onclick = (e) => {
+    e.preventDefault(); mode = a.dataset.mode;
+    el.querySelectorAll('[data-mode]').forEach((x) => x.classList.toggle('active', x === a));
+    el.querySelectorAll('.su').forEach((x) => x.hidden = mode !== 'signup');
+    $('.pw').hidden = mode === 'reset'; $('#a-pass').required = mode !== 'reset';
+    $('#a-name').required = mode === 'signup';
+    $('#a-pass').autocomplete = mode === 'signup' ? 'new-password' : 'current-password';
+    $('#a-btn').textContent = { login: 'Log in', signup: 'Create account', reset: 'Email me a reset link' }[mode];
+    $('#a-msg').textContent = ''; $('#a-msg').className = 'error';
+  });
+  $('#auth-form').onsubmit = async (e) => {
+    e.preventDefault();
+    const btn = $('#a-btn'), msg = $('#a-msg'), label = btn.textContent;
+    const email = $('#a-email').value.trim(), password = $('#a-pass').value;
+    btn.disabled = true; btn.textContent = 'Please wait…'; msg.textContent = ''; msg.className = 'error';
+    try {
+      if (mode === 'login') {
+        const { error } = await sb.auth.signInWithPassword({ email, password });
+        if (error) throw error;
+        return onDone && onDone();
+      }
+      if (mode === 'signup') {
+        const { data, error } = await sb.auth.signUp({ email, password, options: {
+          emailRedirectTo: location.origin + '/account',
+          data: { full_name: $('#a-name').value.trim(), phone: $('#a-phone').value.trim() } } });
+        if (error) throw error;
+        if (data.session) return onDone && onDone();
+        msg.className = 'stock'; msg.textContent = 'Nearly done! We’ve emailed you a link to confirm your account. Click it, then log in here.';
+      }
+      if (mode === 'reset') {
+        const { error } = await sb.auth.resetPasswordForEmail(email, { redirectTo: location.origin + '/account?reset=1' });
+        if (error) throw error;
+        msg.className = 'stock'; msg.textContent = 'If that email has an account, a reset link is on its way.';
+      }
+    } catch (err) { msg.textContent = friendlyError(err); }
+    btn.disabled = false; btn.textContent = label;
+  };
+}
+
+// Shows the account link in the header once the layout has rendered.
+async function updateAccountLink() {
+  const link = document.getElementById('account-link');
+  if (!link) return;
+  const s = await Auth.session();
+  link.textContent = s ? '👤 My account' : '👤 Log in';
+}
+sb.auth.onAuthStateChange(() => updateAccountLink());

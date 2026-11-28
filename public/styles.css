@@ -19,7 +19,7 @@ header.site .row { display: flex; align-items: center; gap: 24px; padding: 10px 
 .search { flex: 1; display: flex; max-width: 520px; }
 .search input { flex: 1; padding: 11px 14px; border: 1px solid var(--line); border-right: 0; border-radius: 4px 0 0 4px; font: inherit; }
 .search button { background: var(--brand); color: #fff; border: 0; padding: 0 18px; border-radius: 0 4px 4px 0; cursor: pointer; font-weight: 600; }
-.head-actions { display: flex; align-items: center; gap: 18px; margin-left: auto; }
+.head-actions { display: flex; align-items: center; gap: 18px; margin-left: auto; flex-wrap: wrap; justify-content: flex-end; }
 .phone { font-family: var(--font); font-weight: 700; color: var(--ink); text-decoration: none; white-space: nowrap; }
 .phone small { display: block; font-weight: 400; color: var(--muted); font-size: 12px; }
 .cart-link { position: relative; color: var(--ink); text-decoration: none; font-family: var(--font); font-weight: 600; white-space: nowrap; }
@@ -238,3 +238,25 @@ table.parts td:first-child { font-weight: 700; color: var(--brand); white-space:
   .step { grid-template-columns: 1fr; gap: 6px; }
   .step-num { width: 40px; height: 40px; font-size: 18px; }
 }
+
+/* Accounts & jobs */
+.tabs { display: flex; gap: 6px; border-bottom: 2px solid var(--line); margin-bottom: 20px; flex-wrap: wrap; }
+.tabs button { background: none; border: 0; padding: 10px 16px; font-family: var(--font); font-weight: 600; cursor: pointer; color: var(--muted); border-bottom: 3px solid transparent; margin-bottom: -2px; }
+.tabs button.active { color: var(--brand); border-color: var(--brand); }
+.list-card { border: 1px solid var(--line); border-radius: 6px; padding: 18px; margin-bottom: 14px; background: #fff; }
+.list-card h3 { margin: 0 0 6px; font-size: 18px; }
+.list-card .meta { display: flex; flex-wrap: wrap; gap: 8px 16px; color: var(--muted); font-size: 14px; margin-bottom: 8px; }
+.status { display: inline-block; border-radius: 999px; padding: 2px 10px; font-size: 12px; font-weight: 700; text-transform: uppercase; font-family: var(--font); }
+.status.open { background: #e8f4fa; color: var(--brand); }
+.status.claimed, .status.paid { background: #e6f4ea; color: #1e8e3e; }
+.status.closed, .status.void, .status.waived { background: #eee; color: #666; }
+.status.due, .status.unpaid, .status.invoiced { background: #fff6dc; color: #9a6b00; }
+.contact-reveal { background: #e6f4ea; border-left: 4px solid #1e8e3e; padding: 12px 16px; border-radius: 4px; margin-top: 10px; }
+.modal-bg { position: fixed; inset: 0; background: rgba(0,0,0,.5); display: flex; align-items: center; justify-content: center; padding: 16px; z-index: 60; }
+.modal { background: #fff; border-radius: 8px; padding: 24px; max-width: 560px; width: 100%; max-height: 90vh; overflow: auto; }
+.terms-box { background: var(--soft); border: 1px solid var(--line); border-radius: 4px; padding: 12px 16px; font-size: 14px; max-height: 220px; overflow: auto; margin: 12px 0; }
+.check { display: flex; gap: 10px; align-items: flex-start; font-weight: 400 !important; }
+.check input { width: auto !important; margin-top: 4px; }
+table.admin { width: 100%; border-collapse: collapse; font-size: 14px; }
+table.admin th { text-align: left; background: var(--soft); padding: 8px; font-family: var(--font); font-size: 12px; text-transform: uppercase; }
+table.admin td { padding: 8px; border-bottom: 1px solid var(--line); vertical-align: top; }

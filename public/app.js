@@ -89,6 +89,11 @@ function toast(html) {
 }
 
 /* ---------- Header / footer ---------- */
+// True if a login session is stored in this browser (the account pages check it properly).
+function isLoggedIn() {
+  try { return Object.keys(localStorage).some((k) => /^sb-.*-auth-token$/.test(k)); } catch { return false; }
+}
+
 async function renderChrome() {
   const header = `
     ${SITE.notice ? `<div class="notice-bar">${esc(SITE.notice)}</div>` : ''}
@@ -99,6 +104,7 @@ async function renderChrome() {
         <form class="search" action="/shop"><input name="q" type="search" placeholder="Search products…" value="${esc(qs('q') || '')}"><button>Search</button></form>
         <div class="head-actions">
           <a class="phone" href="tel:${SITE.phone.replace(/\s/g, '')}"><small>Call us</small>${SITE.phone}</a>
+          <a class="cart-link" id="account-link" href="/account">👤 ${isLoggedIn() ? 'My account' : 'Log in'}</a>
           <a class="cart-link" href="/cart">🛒 Cart<span class="badge" id="cart-count">0</span></a>
         </div>
       </div>
@@ -115,7 +121,7 @@ async function renderChrome() {
     <footer class="site"><div class="wrap">
       <div class="cols">
         <div><img src="/img/logo.png" alt="" style="height:70px;background:#fff;border-radius:4px;padding:4px"><p>${esc(SITE.addressNote.replace('Opposite', 'We are conveniently located in Auburn, just opposite'))}.</p></div>
-        <div><h4>Quick Links</h4><a href="/">Home</a><a href="/about">About Us</a><a href="/shop">Shop</a><a href="/installation-guides">Installation Guides</a><a href="/contact">Contact Us</a><a href="/contact#quote">Get a Quote</a></div>
+        <div><h4>Quick Links</h4><a href="/">Home</a><a href="/about">About Us</a><a href="/shop">Shop</a><a href="/installation-guides">Installation Guides</a><a href="/contact">Contact Us</a><a href="/contact#quote">Get a Quote</a><a href="/post-job">Find an installer</a><a href="/tradie">Tradie login</a><a href="/connection-terms">Installer connection terms</a></div>
         <div><h4>Products</h4><div id="foot-cats"></div></div>
         <div><h4>Contact Info</h4><p>📍 ${esc(SITE.address)}</p><a href="mailto:${SITE.email}">✉ ${SITE.email}</a><a href="tel:${SITE.phone.replace(/\s/g, '')}">📞 ${SITE.phone}</a></div>
       </div>

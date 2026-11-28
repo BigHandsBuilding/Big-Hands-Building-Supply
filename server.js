@@ -146,6 +146,61 @@ app.post('/api/order-in-person', async (req, res) => {
   }
 });
 
+// Customer accounts (Supabase). Public values: what users can do is enforced by the database rules.
+const SUPABASE_URL = 'https://aynhkquiqziiyzpadqme.supabase.co';
+const SUPABASE_KEY = 'sb_publishable__WDdYGSR175rQKCWMEkbsQ_20hH5azp';
+
+// Returns the logged-in user (with a confirmed email) for the request's access token, or null.
+async function currentUser(req) {
+  const token = (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+  if (!token) return null;
+  try {
+    const r = await fetch(`${SUPABASE_URL}/auth/v1/user`, { headers: { apikey: SUPABASE_KEY, Authorization: `Bearer ${token}` } });
+    if (!r.ok) return null;
+    const user = await r.json();
+    return user && user.email && user.email_confirmed_at ? user : null;
+  } catch { return null; }
+}
+
+// "My orders": paid online orders and pay-in-person orders made with the account's email.
+app.get('/api/my-orders', async (req, res) => {
+  const user = await currentUser(req);
+  if (!user) return res.status(401).json({ error: 'Please log in again.' });
+  if (!stripe) return res.json({ orders: [] });
+  const email = user.email.toLowerCase();
+  try {
+    const orders = [];
+    const sessions = await stripe.checkout.sessions.list({ customer_details: { email }, status: 'complete', limit: 20 });
+    await Promise.all(sessions.data.map(async (s) => {
+      const items = await stripe.checkout.sessions.listLineItems(s.id, { limit: 50 });
+      orders.push({
+        reference: s.id.slice(-8).toUpperCase(), date: s.created, total: s.amount_total / 100,
+        payment: 'Paid online', status: s.payment_status === 'paid' ? 'Paid' : s.payment_status, statusClass: s.payment_status === 'paid' ? 'paid' : 'due',
+        items: items.data.map((i) => ({ description: i.description, quantity: i.quantity })),
+      });
+    }));
+    const customers = await stripe.customers.list({ email, limit: 10 });
+    for (const c of customers.data) {
+      const invoices = await stripe.invoices.list({ customer: c.id, limit: 20 });
+      for (const inv of invoices.data) {
+        if (!inv.metadata || inv.metadata.source !== 'website' || inv.status === 'draft') continue;
+        const status = { paid: 'Paid', open: 'Pay in person', void: 'Cancelled', uncollectible: 'Cancelled' }[inv.status] || inv.status;
+        orders.push({
+          reference: inv.number || inv.id.slice(-8), date: inv.created, total: inv.total / 100,
+          payment: inv.metadata.fulfilment === 'delivery' ? 'Pay in person · Delivery' : 'Pay in person · Pick up',
+          status, statusClass: inv.status === 'paid' ? 'paid' : inv.status === 'open' ? 'unpaid' : 'void',
+          items: inv.lines.data.map((l) => ({ description: l.description, quantity: l.quantity })),
+        });
+      }
+    }
+    orders.sort((a, b) => b.date - a.date);
+    res.json({ orders });
+  } catch (err) {
+    console.error('my-orders error:', err.type, err.code, err.message);
+    res.status(500).json({ error: 'Could not load your orders right now. Please try again later.' });
+  }
+});
+
 app.get('/api/order/:sessionId', async (req, res) => {
   if (!stripe) return res.status(503).json({ error: 'Stripe not configured' });
   try {

@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Find an Installer – Big Hands Building Supply</title>
+<meta name="description" content="Post an installation job and get connected with an independent local tradie.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Karla:wght@400;600&family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/styles.css"><script src="/app.js"></script><script src="/vendor/supabase.js"></script><script src="/auth.js"></script>
+</head><body>
+<div class="page-head"><div class="wrap">
+  <div class="crumbs"><a href="/">Home</a> / Find an Installer</div>
+  <h1>Find an installer</h1>
+  <p class="muted" style="margin:0;max-width:780px">Bought materials but need someone to put them in? Describe the job and independent local tradies can accept it and contact you directly. It’s free to post.</p>
+</div></div>
+<section><div class="wrap" id="root" style="max-width:820px">Loading…</div></section>
+<script>
+const root = document.getElementById('root');
+const CATEGORIES = ['Carport', 'Awning', 'Decking', 'Fencing', 'Roofing – Colorbond', 'Roofing – Polycarbonate', 'Insulated panels / cool room', 'Gutter & fascia', 'Other'];
+
+async function start() {
+  const s = await Auth.session();
+  if (!s) return renderLogin(root, { title: 'Log in to request an installer', intro: 'You’ll need a free account so you can track your request and see who accepts it.', onDone: start });
+  const p = await Auth.profile();
+  root.innerHTML = `
+    <form class="form" id="job">
+      <div class="full"><h2 style="margin:0">The job</h2></div>
+      <div><label for="j-cat">Type of job</label><select id="j-cat" required><option value="">Choose…</option>${CATEGORIES.map((c) => `<option>${c}</option>`).join('')}</select></div>
+      <div><label for="j-title">Short title</label><input id="j-title" required minlength="3" maxlength="120" placeholder="e.g. Install single carport"></div>
+      <div class="full"><label for="j-desc">What needs doing?</label><textarea id="j-desc" rows="6" required minlength="10" maxlength="4000" placeholder="Describe the job: products bought, size, site (soil or concrete slab), access, anything the installer should know."></textarea></div>
+      <div><label for="j-budget">Your budget for installation (AUD, optional)</label><input id="j-budget" type="number" min="0" step="1" placeholder="e.g. 800"></div>
+      <div><label for="j-timing">When do you need it done?</label><input id="j-timing" maxlength="200" placeholder="e.g. Within 2 weeks, weekdays only"></div>
+      <div><label for="j-suburb">Suburb</label><input id="j-suburb" required maxlength="80" autocomplete="address-level2"></div>
+      <div><label for="j-postcode">Postcode</label><input id="j-postcode" required pattern="[0-9]{4}" maxlength="4" inputmode="numeric" autocomplete="postal-code"></div>
+      <div class="full"><label for="j-order">Big Hands order number (optional)</label><input id="j-order" maxlength="60" value="${esc(qs('order') || '')}"></div>
+
+      <div class="full"><h2 style="margin:16px 0 0">Your contact details</h2><p class="muted" style="margin:4px 0 0">Only shared with the tradie who accepts your job. Your street address helps them quote.</p></div>
+      <div><label for="j-name">Name</label><input id="j-name" required value="${esc(p.full_name || '')}"></div>
+      <div><label for="j-phone">Phone</label><input id="j-phone" type="tel" required value="${esc(p.phone || '')}"></div>
+      <div><label for="j-email">Email</label><input id="j-email" type="email" required value="${esc(p.email)}"></div>
+      <div><label for="j-address">Street address (optional)</label><input id="j-address" maxlength="300" autocomplete="street-address"></div>
+
+      <div class="full">
+        <div class="terms-box">
+          <strong>Big Hands is a connection service only.</strong> We pass your request to independent tradies and share your contact details with the tradie who accepts it. We do not recommend, endorse, vet or guarantee any tradie or their work, and we are not part of any agreement between you and them. Please check their licence and insurance, and get a written quote before work starts. Read the full <a href="/connection-terms" target="_blank">connection service terms</a>.
+        </div>
+        <label class="check"><input type="checkbox" id="j-terms" required> I have read and agree to the connection service terms, and consent to my contact details being shared with the tradie who accepts this job.</label>
+      </div>
+      <div class="full"><p id="j-msg" class="error"></p><button class="btn" id="j-btn">Post job request</button></div>
+    </form>`;
+  document.getElementById('job').onsubmit = submit;
+}
+
+async function submit(e) {
+  e.preventDefault();
+  const v = (id) => document.getElementById(id).value.trim();
+  const btn = document.getElementById('j-btn'); btn.disabled = true; btn.textContent = 'Posting…';
+  const budget = v('j-budget');
+  const { data: id, error } = await sb.rpc('create_job', {
+    p_category: v('j-cat'), p_title: v('j-title'), p_description: v('j-desc'), p_suburb: v('j-suburb'), p_postcode: v('j-postcode'),
+    p_budget: budget === '' ? null : Number(budget), p_timing: v('j-timing'), p_order_ref: v('j-order'),
+    p_name: v('j-name'), p_phone: v('j-phone'), p_email: v('j-email'), p_address: v('j-address'),
+    p_accept_terms: document.getElementById('j-terms').checked });
+  if (error) { document.getElementById('j-msg').textContent = friendlyError(error); btn.disabled = false; btn.textContent = 'Post job request'; return; }
+  root.innerHTML = `<div style="text-align:center"><h2>Your request is posted ✅</h2>
+    <p>Local tradies can now see your job (without your contact details). When one accepts it, they’ll get your details and contact you directly, and you’ll see who it is in your account.</p>
+    <p><a class="btn" href="/account#jobs">View my requests</a> <a class="btn ghost" href="/shop">Back to shop</a></p></div>`;
+}
+
+start();
+</script>
+</body></html>
