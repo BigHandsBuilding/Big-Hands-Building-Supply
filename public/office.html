@@ -92,7 +92,7 @@ async function renderOrders({ quiet = false } = {}) {
       </div>
       <button class="btn" id="print-today" ${todays.length ? '' : 'disabled'}>🖨 Print today’s deliveries (${todays.length})</button>
     </div>
-    <div class="toolbar"><input id="o-search" type="search" placeholder="Search name, phone, email or order number…" value="${esc(orderQuery)}" style="flex:1;max-width:460px"><span class="muted">Updates automatically every minute</span></div>
+    <div class="toolbar"><input id="o-search" type="search" placeholder="Search name, phone, email or order number…" value="${esc(orderQuery)}" style="flex:1;max-width:460px"><span class="muted">Updates automatically every minute</span><button class="btn ghost" id="new-order">+ Phone / counter order</button></div>
     ${unscheduled.length ? `<div class="alert">${unscheduled.length} delivery order${unscheduled.length === 1 ? '' : 's'} still need${unscheduled.length === 1 ? 's' : ''} a delivery date.</div>` : ''}
     <div class="table-scroll"><table class="admin"><thead><tr><th>Order</th><th>Customer</th><th>Items</th><th>Pick-up / delivery</th><th>Status</th><th></th></tr></thead><tbody id="o-rows"></tbody></table></div>
     <p class="muted">Shows the latest 50 online and 50 pay-in-person orders. Pay-in-person orders are marked paid in Stripe (Invoices → Mark as paid).</p>`;
@@ -117,7 +117,7 @@ async function renderOrders({ quiet = false } = {}) {
       const finalState = o.fulfilment === 'delivery' ? 'delivered' : 'collected';
       const isNew = seenBefore && o.created > seenBefore;
       return `<tr${isNew ? ' style="background:#fff6dc"' : ''}>
-        <td><strong>#${esc(o.reference)}</strong>${isNew ? ' <span class="status due">New</span>' : ''}<br><span class="muted">${fmtDate(o.created * 1000)}</span><br>${money(o.total)}<br><span class="status ${o.paid ? 'paid' : 'unpaid'}">${esc(o.payment)}</span></td>
+        <td><strong>#${esc(o.reference)}</strong>${isNew ? ' <span class="status due">New</span>' : ''}<br><span class="muted">${fmtDate(o.created * 1000)}${o.origin && o.origin !== 'Website' ? ' · ' + esc(o.origin) : ''}</span><br>${money(o.total)}<br><span class="status ${o.paid ? 'paid' : 'unpaid'}">${esc(o.payment)}</span>${o.payUrl ? `<br><a href="#" data-copy="${esc(o.payUrl)}" style="font-size:12px">Copy payment link</a>` : ''}</td>
         <td>${esc(o.customer.name)}<br>${o.customer.phone ? `<a href="tel:${esc(o.customer.phone)}">${esc(o.customer.phone)}</a><br>` : ''}<span class="muted">${esc(o.customer.email || '')}</span></td>
         <td>${o.items.slice(0, 4).map((i) => `${i.quantity} × ${esc(i.description)}`).join('<br>')}${o.items.length > 4 ? `<br><span class="muted">+ ${o.items.length - 4} more</span>` : ''}<br><span class="muted">${count} item${count === 1 ? '' : 's'}</span>${o.notes ? `<br><em>“${esc(o.notes)}”</em>` : ''}</td>
         <td>${o.fulfilment === 'delivery'
@@ -130,6 +130,7 @@ async function renderOrders({ quiet = false } = {}) {
     document.querySelectorAll('[data-status]').forEach((el) => el.onchange = () => saveStatus(el.dataset.status, { status: el.value }).then(() => { draw(); updateBadges(); }));
     document.querySelectorAll('[data-date]').forEach((el) => el.onchange = () => saveStatus(el.dataset.date, { delivery_date: el.value || null }).then(() => renderOrders()));
     document.querySelectorAll('[data-print]').forEach((el) => el.onclick = () => printOrders([orders.find((o) => o.id === el.dataset.print)]));
+    document.querySelectorAll('[data-copy]').forEach((el) => el.onclick = (e) => { e.preventDefault(); copyText(el.dataset.copy); });
   };
   document.querySelectorAll('#o-filter [data-f]').forEach((c) => c.onclick = (e) => {
     e.preventDefault(); orderFilter = c.dataset.f; orderQuery = ''; document.getElementById('o-search').value = '';
@@ -137,6 +138,7 @@ async function renderOrders({ quiet = false } = {}) {
   });
   document.getElementById('o-search').oninput = (e) => { orderQuery = e.target.value; draw(); };
   document.getElementById('print-today').onclick = () => printOrders(todays);
+  document.getElementById('new-order').onclick = openNewOrder;
   draw();
 }
 
@@ -345,6 +347,131 @@ function renderSettings() {
     const { error } = await sb.from('settings').update({ value }).eq('key', 'trial_days');
     if (error) return alert(friendlyError(error));
     settings.trial_days = value; toast('Saved');
+  };
+}
+
+/* ================= Phone / counter orders ================= */
+async function copyText(t) {
+  try { await navigator.clipboard.writeText(t); toast('Payment link copied'); } catch { prompt('Copy this payment link:', t); }
+}
+
+async function openNewOrder() {
+  const cat = await getCatalog();
+  const index = [];
+  for (const p of cat.products) for (const v of p.variants) {
+    const label = v.options.length && v.title !== p.title ? `${p.title} – ${v.title}` : p.title;
+    index.push({ variantId: v.id, label, price: v.price, available: v.available, hay: (label + ' ' + (v.sku || '')).toLowerCase() });
+  }
+  const lines = []; // { variantId?, description, price, qty }
+  const bg = document.createElement('div');
+  bg.className = 'modal-bg';
+  bg.innerHTML = `<div class="modal" role="dialog" aria-modal="true" aria-labelledby="no-title" style="max-width:920px">
+    <h2 id="no-title" style="margin-top:0">New phone / counter order</h2>
+    <div class="chips" id="no-type"><a href="#" class="chip active" data-type="phone">📞 Phone order</a><a href="#" class="chip" data-type="counter">🏬 Counter order</a></div>
+    <label for="no-search" style="font-weight:700;font-family:var(--font);font-size:14px">Add products</label>
+    <input id="no-search" type="search" placeholder="Type to search, e.g. trimdeck surfmist 4.5" style="width:100%;padding:10px;border:1px solid var(--line);border-radius:4px;font:inherit" autocomplete="off">
+    <div id="no-results" style="max-height:220px;overflow:auto;border:1px solid var(--line);border-top:0;border-radius:0 0 4px 4px" hidden></div>
+    <div class="table-scroll" style="margin-top:12px"><table class="admin"><thead><tr><th>Item</th><th style="width:120px">Unit price</th><th style="width:90px">Qty</th><th style="width:110px">Total</th><th></th></tr></thead><tbody id="no-lines"></tbody></table></div>
+    <p><button type="button" class="btn ghost" id="no-custom" style="padding:8px 14px;font-size:13px">+ Custom line (delivery fee, special cut…)</button> <strong style="float:right;font-size:20px" id="no-total">Total $0.00</strong></p>
+    <form class="form" id="no-form">
+      <div><label for="no-name">Customer name</label><input id="no-name" required></div>
+      <div><label for="no-phone">Phone</label><input id="no-phone" type="tel" required></div>
+      <div class="full"><label for="no-email">Email <span class="muted">(needed for a payment link or receipt)</span></label><input id="no-email" type="email"></div>
+      <div class="full"><label>Pick-up or delivery</label>
+        <label class="check"><input type="radio" name="no-ful" value="pickup" checked> Pick up from Auburn</label>
+        <label class="check"><input type="radio" name="no-ful" value="delivery"> Delivery</label></div>
+      <div class="full" id="no-del" hidden style="display:grid;grid-template-columns:2fr 1fr;gap:12px">
+        <div><label for="no-address">Delivery address</label><input id="no-address"></div>
+        <div><label for="no-date">Delivery date <span class="muted">(optional)</span></label><input id="no-date" type="date"></div></div>
+      <div class="full"><label for="no-notes">Notes for the warehouse <span class="muted">(optional)</span></label><input id="no-notes" maxlength="450"></div>
+      <div class="full"><label>Payment</label>
+        <label class="check"><input type="radio" name="no-pay" value="paid"> Paid now
+          <select id="no-method" style="margin-left:8px"><option value="">How?</option><option value="card">Card (EFTPOS)</option><option value="cash">Cash</option><option value="transfer">Bank transfer</option></select></label>
+        <label class="check"><input type="radio" name="no-pay" value="later" checked> Pays on pick-up / delivery</label>
+        <label class="check"><input type="radio" name="no-pay" value="link"> Email the customer a payment link (card, via Stripe)</label></div>
+      <div class="full"><p id="no-msg" class="error"></p>
+        <button class="btn" id="no-submit">Create order</button> <button type="button" class="btn ghost" id="no-cancel">Cancel</button></div>
+    </form></div>`;
+  document.body.appendChild(bg);
+  const $ = (q) => bg.querySelector(q);
+  const close = () => bg.remove();
+  $('#no-cancel').onclick = close;
+  let orderType = 'phone';
+  bg.querySelectorAll('#no-type [data-type]').forEach((c) => c.onclick = (e) => {
+    e.preventDefault(); orderType = c.dataset.type;
+    bg.querySelectorAll('#no-type .chip').forEach((x) => x.classList.toggle('active', x === c));
+  });
+  bg.querySelectorAll('[name=no-ful]').forEach((r) => r.onchange = () => {
+    const d = bg.querySelector('[name=no-ful]:checked').value === 'delivery';
+    $('#no-del').hidden = !d; $('#no-address').required = d;
+  });
+  $('#no-method').onchange = () => { if ($('#no-method').value) bg.querySelector('[name=no-pay][value=paid]').checked = true; };
+
+  const drawLines = () => {
+    $('#no-lines').innerHTML = lines.map((l, i) => `<tr>
+      <td>${l.variantId ? esc(l.description) : `<input data-desc="${i}" value="${esc(l.description)}" placeholder="Description" style="width:100%">`}</td>
+      <td><input data-price="${i}" type="number" min="0" step="0.01" value="${l.price}" style="width:100%"></td>
+      <td><input data-qty="${i}" type="number" min="1" step="1" value="${l.qty}" style="width:100%"></td>
+      <td data-linetotal="${i}">${money((Number(l.price) || 0) * (Number(l.qty) || 0))}</td>
+      <td><button type="button" class="remove" data-rm="${i}" aria-label="Remove line">✕</button></td></tr>`).join('') || '<tr><td colspan="5" class="muted">No items yet — search above to add products.</td></tr>';
+    updateTotals();
+    bg.querySelectorAll('[data-desc]').forEach((el) => el.oninput = () => { lines[+el.dataset.desc].description = el.value; });
+    // Typing in a price or quantity only updates the totals (no redraw, so the cursor stays put).
+    bg.querySelectorAll('[data-price]').forEach((el) => el.oninput = () => { lines[+el.dataset.price].price = el.value; updateTotals(); });
+    bg.querySelectorAll('[data-qty]').forEach((el) => el.oninput = () => { lines[+el.dataset.qty].qty = Math.max(1, parseInt(el.value) || 1); updateTotals(); });
+    bg.querySelectorAll('[data-rm]').forEach((el) => el.onclick = () => { lines.splice(+el.dataset.rm, 1); drawLines(); });
+  };
+  function updateTotals() {
+    lines.forEach((l, i) => { const c = bg.querySelector(`[data-linetotal="${i}"]`); if (c) c.textContent = money((Number(l.price) || 0) * (Number(l.qty) || 0)); });
+    $('#no-total').textContent = 'Total ' + money(lines.reduce((s, l) => s + (Number(l.price) || 0) * (Number(l.qty) || 0), 0));
+  }
+  $('#no-custom').onclick = () => { lines.push({ description: '', price: '', qty: 1 }); drawLines(); bg.querySelector(`[data-desc="${lines.length - 1}"]`).focus(); };
+  $('#no-search').oninput = () => {
+    const words = $('#no-search').value.toLowerCase().split(/\s+/).filter(Boolean), box = $('#no-results');
+    if (!words.length) { box.hidden = true; return; }
+    const hits = index.filter((x) => words.every((w) => x.hay.includes(w))).slice(0, 25);
+    box.hidden = false;
+    box.innerHTML = hits.map((h, i) => `<a href="#" data-hit="${i}" style="display:flex;justify-content:space-between;gap:12px;padding:8px 10px;border-top:1px solid var(--line);text-decoration:none;color:var(--text)">
+      <span>${esc(h.label)}${h.available ? '' : ' <span class="stock out">(sold out online)</span>'}</span><strong>${h.price > 0 ? money(h.price) : 'POA'}</strong></a>`).join('') || '<p class="muted" style="padding:8px 10px;margin:0">No matches.</p>';
+    box.querySelectorAll('[data-hit]').forEach((a) => a.onclick = (e) => {
+      e.preventDefault(); const h = hits[+a.dataset.hit];
+      const existing = lines.find((l) => l.variantId === h.variantId);
+      existing ? existing.qty++ : lines.push({ variantId: h.variantId, description: h.label, price: h.price, qty: 1 });
+      drawLines(); $('#no-search').select();
+    });
+  };
+  drawLines();
+
+  $('#no-form').onsubmit = async (e) => {
+    e.preventDefault();
+    const msg = $('#no-msg'), btn = $('#no-submit'); msg.textContent = '';
+    if (!lines.length) { msg.textContent = 'Add at least one item.'; return; }
+    const payment = bg.querySelector('[name=no-pay]:checked').value;
+    if (lines.some((l) => !l.variantId && !String(l.description).trim())) { msg.textContent = 'Give each custom line a description.'; return; }
+    if (payment === 'paid' && !$('#no-method').value) { msg.textContent = 'Choose how the customer paid (card, cash or bank transfer).'; return; }
+    if (payment === 'link' && !$('#no-email').value.trim()) { msg.textContent = 'Enter the customer’s email to send them a payment link.'; return; }
+    btn.disabled = true; btn.textContent = 'Creating…';
+    const fulfilment = bg.querySelector('[name=no-ful]:checked').value;
+    try {
+      const s = await Auth.session();
+      const res = await fetch('/api/office/orders', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + s.access_token },
+        body: JSON.stringify({ channel: orderType, name: $('#no-name').value, phone: $('#no-phone').value, email: $('#no-email').value,
+          fulfilment, address: $('#no-address').value, notes: $('#no-notes').value, payment, paidMethod: $('#no-method').value,
+          items: lines.map((l) => l.variantId ? { variantId: l.variantId, qty: l.qty, price: l.price } : { description: l.description, price: l.price, qty: l.qty }) }) });
+      const out = await res.json();
+      if (!res.ok) throw new Error(out.error || 'Could not create the order');
+      if (fulfilment === 'delivery' && $('#no-date').value) await saveStatus(out.id, { delivery_date: $('#no-date').value });
+      bg.querySelector('.modal').innerHTML = `<h2 style="margin-top:0">Order #${esc(out.reference)} created ✅</h2>
+        <p>Total <strong>${money(out.total)}</strong>. It’s now on the order desk.</p>
+        ${payment === 'link' ? `<div class="info-box">Stripe has emailed the payment link to the customer. You can also copy it to send by text:<br><a href="#" id="no-copy">Copy payment link</a></div>` : ''}
+        <p style="display:flex;gap:10px;flex-wrap:wrap;margin-top:16px"><button class="btn" id="no-print">🖨 Print packing list</button><button class="btn ghost" id="no-done">Done</button></p>`;
+      if (payment === 'link' && out.payUrl) bg.querySelector('#no-copy').onclick = (ev) => { ev.preventDefault(); copyText(out.payUrl); };
+      await renderOrders({ quiet: true });
+      bg.querySelector('#no-done').onclick = close;
+      bg.querySelector('#no-print').onclick = () => { const o = orders.find((x) => x.id === out.id); close(); if (o) printOrders([o]); };
+    } catch (err) {
+      msg.textContent = friendlyError(err); btn.disabled = false; btn.textContent = 'Create order';
+    }
   };
 }
 

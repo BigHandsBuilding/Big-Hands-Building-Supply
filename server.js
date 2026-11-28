@@ -228,7 +228,7 @@ app.get('/api/office/orders', async (req, res) => {
       const delivery = s.shipping_cost ? s.shipping_cost.amount_total > 0 : false;
       orders.push({
         id: s.id, reference: s.id.slice(-8).toUpperCase(), created: s.created, total: s.amount_total / 100,
-        payment: s.payment_status === 'paid' ? 'Paid online' : 'Online – ' + s.payment_status, paid: s.payment_status === 'paid',
+        payment: s.payment_status === 'paid' ? 'Paid online' : 'Online – ' + s.payment_status, paid: s.payment_status === 'paid', origin: 'Website',
         fulfilment: delivery ? 'delivery' : 'pickup',
         customer: { name: (s.customer_details && s.customer_details.name) || (ship && ship.name) || '', email: s.customer_details && s.customer_details.email, phone: s.customer_details && s.customer_details.phone },
         address: delivery && a ? [a.line1, a.line2, a.city, a.state, a.postal_code].filter(Boolean).join(', ') : '',
@@ -240,11 +240,17 @@ app.get('/api/office/orders', async (req, res) => {
     const invoices = await stripe.invoices.list({ limit: 50 });
     for (const inv of invoices.data) {
       if (!inv.metadata || inv.metadata.source !== 'website' || inv.status === 'draft') continue;
+      const office = inv.metadata.channel === 'office';
+      const method = { card: 'card', cash: 'cash', transfer: 'bank transfer' }[inv.metadata.paid_method];
+      const payment = inv.status === 'paid'
+        ? (office && method ? `Paid (${method})` : 'Paid')
+        : (inv.metadata.payment === 'link' ? 'Payment link sent (unpaid)' : 'Pay in person (unpaid)');
       orders.push({
         id: inv.id, reference: inv.number || inv.id.slice(-8), created: inv.created, total: inv.total / 100,
-        payment: inv.status === 'paid' ? 'Paid in person' : 'Pay in person (unpaid)', paid: inv.status === 'paid',
+        payment, paid: inv.status === 'paid', origin: office ? (inv.metadata.order_type === 'counter' ? 'Counter order' : 'Phone order') : 'Website',
+        payUrl: inv.status === 'open' && inv.metadata.payment === 'link' ? inv.hosted_invoice_url : null,
         fulfilment: inv.metadata.fulfilment === 'delivery' ? 'delivery' : 'pickup',
-        customer: { name: inv.customer_name || '', email: inv.customer_email, phone: inv.customer_phone || inv.metadata.phone },
+        customer: { name: inv.customer_name || inv.metadata.customer_name || '', email: inv.customer_email, phone: inv.customer_phone || inv.metadata.phone },
         address: inv.metadata.address || '', notes: inv.metadata.notes || '',
         items: inv.lines.data.map((l) => ({ description: l.description, detail: '', quantity: l.quantity })),
         cancelled: inv.status === 'void' || inv.status === 'uncollectible',
@@ -255,6 +261,79 @@ app.get('/api/office/orders', async (req, res) => {
   } catch (err) {
     console.error('office orders error:', err.type, err.code, err.message);
     res.status(500).json({ error: 'Could not load orders from Stripe: ' + (err.message || 'unknown error') });
+  }
+});
+
+// Phone / counter orders entered by office staff. Recorded in Stripe as an invoice so they appear on the order desk.
+// payment: 'paid' (paid at the counter), 'later' (pay on pick-up/delivery), 'link' (Stripe emails the customer a payment link)
+app.post('/api/office/orders', async (req, res) => {
+  const user = await currentUser(req);
+  if (!user) return res.status(401).json({ error: 'Please log in again.' });
+  if (!(await isOffice(req, user))) return res.status(403).json({ error: 'Office staff only.' });
+  if (!stripe) return res.status(503).json({ error: 'Stripe is not configured.' });
+  const b = req.body || {};
+  const name = clean(b.name, 100), phone = clean(b.phone, 40), email = clean(b.email, 200).toLowerCase();
+  const fulfilment = b.fulfilment === 'delivery' ? 'delivery' : 'pickup';
+  const address = clean(b.address, 300), notes = clean(b.notes, 450);
+  const payment = ['paid', 'later', 'link'].includes(b.payment) ? b.payment : 'later';
+  const paidMethod = ['card', 'cash', 'transfer'].includes(b.paidMethod) ? b.paidMethod : '';
+  const channel = b.channel === 'counter' ? 'counter' : 'phone';
+  if (!name || !phone) return res.status(400).json({ error: 'Customer name and phone are required.' });
+  if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return res.status(400).json({ error: 'That email address doesn’t look right.' });
+  if (payment === 'link' && !email) return res.status(400).json({ error: 'An email address is needed to send a payment link.' });
+  if (payment === 'paid' && !paidMethod) return res.status(400).json({ error: 'Choose how the customer paid.' });
+  if (fulfilment === 'delivery' && !address) return res.status(400).json({ error: 'Please enter the delivery address.' });
+
+  // Lines: catalogue items (price from the catalogue unless staff override it) or custom items (e.g. delivery fee, special cuts).
+  const raw = Array.isArray(b.items) ? b.items.slice(0, 100) : [];
+  const lines = [];
+  for (const it of raw) {
+    const quantity = Math.floor(Number(it.qty));
+    if (!(quantity >= 1 && quantity <= 9999)) return res.status(400).json({ error: 'Each line needs a quantity between 1 and 9999.' });
+    let description, unit, meta = {};
+    if (it.variantId) {
+      const found = variants.get(String(it.variantId));
+      if (!found) return res.status(400).json({ error: 'A product on this order is no longer in the catalogue.' });
+      const { product, variant } = found;
+      description = variant.options.length && variant.title !== product.title ? `${product.title} – ${variant.title}` : product.title;
+      unit = it.price != null && it.price !== '' ? Number(it.price) : variant.price;
+      meta = { handle: product.handle, variant_id: variant.id, sku: variant.sku };
+    } else {
+      description = clean(it.description, 200);
+      unit = Number(it.price);
+      if (!description) return res.status(400).json({ error: 'Custom lines need a description.' });
+    }
+    if (!(unit >= 0 && unit < 1000000)) return res.status(400).json({ error: `Check the price for “${description}”.` });
+    lines.push({ description, unit, quantity, meta });
+  }
+  if (!lines.length) return res.status(400).json({ error: 'Add at least one item.' });
+  if (!lines.some((l) => l.unit > 0)) return res.status(400).json({ error: 'The order total can’t be $0.' });
+
+  const howLabel = fulfilment === 'delivery' ? `Delivery to: ${address}` : 'Pick up – 60-68 Hampstead Road, Auburn NSW';
+  try {
+    let customer = null;
+    if (email) customer = (await stripe.customers.list({ email, limit: 1 })).data[0] || null;
+    if (!customer) customer = await stripe.customers.create({ name, phone, ...(email ? { email } : {}), metadata: { source: 'office' } });
+    const invoice = await stripe.invoices.create({
+      customer: customer.id, currency: 'aud', collection_method: 'send_invoice', days_until_due: 7, auto_advance: false,
+      pending_invoice_items_behavior: 'exclude',
+      description: `${channel === 'counter' ? 'Counter' : 'Phone'} order. ${howLabel}`,
+      custom_fields: [{ name: 'Order type', value: channel === 'counter' ? 'Counter order' : 'Phone order' }, { name: 'Fulfilment', value: fulfilment === 'delivery' ? 'Delivery' : 'Pick up' }],
+      footer: notes ? `Notes: ${notes}` : undefined,
+      metadata: { source: 'website', channel: 'office', order_type: channel, payment, paid_method: paidMethod, fulfilment, phone, customer_name: name,
+                  address: address.slice(0, 450), notes, entered_by: (user.email || '').slice(0, 100) },
+    });
+    for (const l of lines) {
+      await stripe.invoiceItems.create({ customer: customer.id, invoice: invoice.id, currency: 'aud', description: l.description,
+        unit_amount_decimal: String(Math.round(l.unit * 100)), quantity: l.quantity, metadata: l.meta });
+    }
+    let final = await stripe.invoices.finalizeInvoice(invoice.id, { auto_advance: false });
+    if (payment === 'paid') final = await stripe.invoices.pay(final.id, { paid_out_of_band: true });
+    if (payment === 'link') final = await stripe.invoices.sendInvoice(final.id);
+    res.json({ id: final.id, reference: final.number, total: final.total / 100, payUrl: final.hosted_invoice_url || null });
+  } catch (err) {
+    console.error('office order error:', err.type, err.code, err.message);
+    res.status(500).json({ error: 'Could not create the order in Stripe: ' + (err.message || 'unknown error') });
   }
 });
 
