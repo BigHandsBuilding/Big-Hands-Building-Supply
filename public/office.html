@@ -167,6 +167,7 @@ async function renderEnquiries({ quiet = false } = {}) {
         <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end">
           <label style="font-size:14px">Status<br><select data-enq="${r.id}">${Object.entries(ENQ).map(([k, v]) => `<option value="${k}" ${k === r.status ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
           <label style="font-size:14px;flex:1;min-width:220px">Staff note<br><input data-note="${r.id}" value="${esc(r.staff_note || '')}" placeholder="e.g. Quoted $1,240 by email 2 Dec – JT" style="width:100%"></label>
+          <button class="btn ghost" style="padding:8px 14px;font-size:13px" data-quote="${r.id}">Create quote / order</button>
         </div>
       </div>`).join('') || '<p>Nothing here.</p>';
     const save = async (id, changes) => {
@@ -176,6 +177,10 @@ async function renderEnquiries({ quiet = false } = {}) {
     };
     document.querySelectorAll('[data-enq]').forEach((el) => el.onchange = () => save(+el.dataset.enq, { status: el.value }).then(draw));
     document.querySelectorAll('[data-note]').forEach((el) => el.onchange = () => save(+el.dataset.note, { staff_note: el.value.trim() || null }));
+    document.querySelectorAll('[data-quote]').forEach((el) => el.onclick = () => {
+      const r = rows.find((x) => x.id === +el.dataset.quote);
+      openNewOrder({ name: r.name, phone: r.phone || '', email: r.email, notes: '' });
+    });
   };
   document.querySelectorAll('#e-filter [data-f]').forEach((c) => c.onclick = (e) => {
     e.preventDefault(); enqFilter = c.dataset.f;
@@ -351,11 +356,38 @@ function renderSettings() {
 }
 
 /* ================= Phone / counter orders ================= */
+function printQuote(q) {
+  const total = q.lines.reduce((s, l) => s + l.price * l.qty, 0);
+  const valid = new Date(Date.now() + 30 * 864e5);
+  const ref = 'Q' + new Date().toISOString().slice(2, 10).replace(/-/g, '') + '-' + String(Math.floor(Math.random() * 900) + 100);
+  document.getElementById('print-area').innerHTML = `<div class="packing">
+    <div class="pk-head">
+      <div><img src="/img/logo.png" alt="" style="height:56px"><div style="font-size:12px">Big Hands Building Supplies · 60-68 Hampstead Road, Auburn NSW 2144<br>1300 242 799 · info@bighandsbuildingsupplies.com.au</div></div>
+      <div style="text-align:right"><div class="pk-title">QUOTE</div><div class="pk-ref">${ref}</div><div>Date ${fmtDate(Date.now())}</div><div>Valid until ${fmtDate(valid)}</div></div>
+    </div>
+    <table class="pk-info" style="margin-top:14px"><tr>
+      <td><strong>Prepared for</strong><br>${esc(q.name)}${q.phone ? '<br>' + esc(q.phone) : ''}${q.email ? '<br>' + esc(q.email) : ''}</td>
+      <td><strong>${q.delivery ? 'Delivery to' : 'Pick-up'}</strong><br>${q.delivery ? esc(q.address || 'Address to be confirmed') : 'Big Hands warehouse, Auburn'}</td>
+    </tr></table>
+    <table class="pk-items"><thead><tr><th style="width:60px">Qty</th><th>Item</th><th style="width:110px">Unit price</th><th style="width:110px">Amount</th></tr></thead>
+      <tbody>${q.lines.map((l) => `<tr><td class="pk-qty">${l.qty}</td><td>${esc(l.description)}</td><td>${money(l.price)}</td><td>${money(l.price * l.qty)}</td></tr>`).join('')}
+      <tr><td colspan="3" style="text-align:right"><strong>Total (incl. GST)</strong></td><td><strong>${money(total)}</strong></td></tr>
+      <tr><td colspan="3" style="text-align:right">Includes GST of</td><td>${money(total / 11)}</td></tr></tbody></table>
+    ${q.notes ? `<div class="pk-notes"><strong>Notes:</strong> ${esc(q.notes)}</div>` : ''}
+    <div class="pk-notes" style="font-size:13px">Prices are in AUD and include GST. This quote is valid for 30 days and subject to stock availability.
+      To accept, call 1300 242 799, reply to info@bighandsbuildingsupplies.com.au quoting ${ref}, or visit us in Auburn.</div>
+  </div>`;
+  const img = document.querySelector('#print-area img');
+  const go = () => window.print();
+  img && !img.complete ? (img.onload = img.onerror = go) : go();
+}
+
 async function copyText(t) {
   try { await navigator.clipboard.writeText(t); toast('Payment link copied'); } catch { prompt('Copy this payment link:', t); }
 }
 
-async function openNewOrder() {
+async function openNewOrder(prefill = {}) {
+  if (prefill instanceof Event) prefill = {};
   const cat = await getCatalog();
   const index = [];
   for (const p of cat.products) for (const v of p.variants) {
@@ -390,12 +422,25 @@ async function openNewOrder() {
         <label class="check"><input type="radio" name="no-pay" value="later" checked> Pays on pick-up / delivery</label>
         <label class="check"><input type="radio" name="no-pay" value="link"> Email the customer a payment link (card, via Stripe)</label></div>
       <div class="full"><p id="no-msg" class="error"></p>
-        <button class="btn" id="no-submit">Create order</button> <button type="button" class="btn ghost" id="no-cancel">Cancel</button></div>
+        <button class="btn" id="no-submit">Create order</button> <button type="button" class="btn ghost" id="no-quote">🖨 Print quote instead</button> <button type="button" class="btn ghost" id="no-cancel">Cancel</button></div>
     </form></div>`;
   document.body.appendChild(bg);
   const $ = (q) => bg.querySelector(q);
   const close = () => bg.remove();
   $('#no-cancel').onclick = close;
+  if (prefill.name) $('#no-name').value = prefill.name;
+  if (prefill.phone) $('#no-phone').value = prefill.phone;
+  if (prefill.email) $('#no-email').value = prefill.email;
+  if (prefill.notes) $('#no-notes').value = prefill.notes;
+  $('#no-quote').onclick = () => {
+    const msg = $('#no-msg'); msg.textContent = '';
+    if (!lines.length) { msg.textContent = 'Add at least one item to quote.'; return; }
+    if (!$('#no-name').value.trim()) { msg.textContent = 'Enter the customer’s name for the quote.'; return; }
+    const delivery = bg.querySelector('[name=no-ful]:checked').value === 'delivery';
+    printQuote({ name: $('#no-name').value.trim(), phone: $('#no-phone').value.trim(), email: $('#no-email').value.trim(),
+      delivery, address: $('#no-address').value.trim(), notes: $('#no-notes').value.trim(),
+      lines: lines.map((l) => ({ description: l.description, price: Number(l.price) || 0, qty: Number(l.qty) || 1 })) });
+  };
   let orderType = 'phone';
   bg.querySelectorAll('#no-type [data-type]').forEach((c) => c.onclick = (e) => {
     e.preventDefault(); orderType = c.dataset.type;
