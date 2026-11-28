@@ -13,7 +13,16 @@
 </div></section>
 <script>
 // Products that have an installation guide.
-const GUIDES = { carport: '/installation-guides/carport' };
+const GUIDES = {
+  carport: '/installation-guides/carport',
+  'twinwall-roofing-sheet': '/installation-guides/twin-wall-polycarbonate', 'twinwall-accessories': '/installation-guides/twin-wall-polycarbonate',
+  'solid-polycarbonate-sheet': '/installation-guides/solid-polycarbonate', 'solid-polycarbonate-accessories': '/installation-guides/solid-polycarbonate',
+  'polycarbonate-sheet': '/installation-guides/profile-polycarbonate-roofing', 'single-polycarbonate-roofing-sheet-accessories': '/installation-guides/profile-polycarbonate-roofing',
+  'wpc-decking': '/installation-guides/decking', 'decking-accessories-pack': '/installation-guides/decking',
+  'insulated-eps-panel': '/installation-guides/insulated-eps-roof-panels', 'insulated-eps-panel-accessories': '/installation-guides/insulated-eps-roof-panels',
+  'insulated-eps-wall-panel': '/installation-guides/insulated-eps-wall-panels', 'insulated-eps-wall-panel-accessories': '/installation-guides/insulated-eps-wall-panels',
+  'cladding-wall': '/installation-guides/cladding', 'cladding-wall-accessories': '/installation-guides/cladding',
+};
 
 getCatalog().then((cat) => {
   const p = cat.byHandle[qs('handle')];
