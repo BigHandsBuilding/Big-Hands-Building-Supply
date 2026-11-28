@@ -173,33 +173,55 @@ app.get('/api/my-orders', async (req, res) => {
     const sessions = await stripe.checkout.sessions.list({ customer_details: { email }, status: 'complete', limit: 20 });
     await Promise.all(sessions.data.map(async (s) => {
       const items = await stripe.checkout.sessions.listLineItems(s.id, { limit: 50 });
-      orders.push({
-        reference: s.id.slice(-8).toUpperCase(), date: s.created, total: s.amount_total / 100,
-        payment: 'Paid online', status: s.payment_status === 'paid' ? 'Paid' : s.payment_status, statusClass: s.payment_status === 'paid' ? 'paid' : 'due',
-        items: items.data.map((i) => ({ description: i.description, quantity: i.quantity })),
-      });
+      const o = sessionToOrder(s, items.data);
+      orders.push({ ...o, date: o.created, payment: 'Paid online', status: o.paid ? 'Paid' : s.payment_status, statusClass: o.paid ? 'paid' : 'due' });
     }));
     const customers = await stripe.customers.list({ email, limit: 10 });
     for (const c of customers.data) {
       const invoices = await stripe.invoices.list({ customer: c.id, limit: 20 });
       for (const inv of invoices.data) {
-        if (!inv.metadata || inv.metadata.source !== 'website' || inv.status === 'draft') continue;
-        const status = { paid: 'Paid', open: 'Pay in person', void: 'Cancelled', uncollectible: 'Cancelled' }[inv.status] || inv.status;
-        orders.push({
-          reference: inv.number || inv.id.slice(-8), date: inv.created, total: inv.total / 100,
-          payment: inv.metadata.fulfilment === 'delivery' ? 'Pay in person · Delivery' : 'Pay in person · Pick up',
-          status, statusClass: inv.status === 'paid' ? 'paid' : inv.status === 'open' ? 'unpaid' : 'void',
-          items: inv.lines.data.map((l) => ({ description: l.description, quantity: l.quantity })),
-        });
+        if (!isWebsiteInvoice(inv)) continue;
+        const o = invoiceToOrder(inv);
+        const how = o.fulfilment === 'delivery' ? 'Delivery' : 'Pick up';
+        const status = o.cancelled ? 'Cancelled' : o.paid ? 'Paid' : (inv.metadata.payment === 'link' ? 'Awaiting payment' : 'Pay in person');
+        orders.push({ ...o, date: o.created, payment: `${o.paid ? 'Paid' : o.payUrl ? 'Pay online' : 'Pay in person'} · ${how}`,
+                      status, statusClass: o.paid ? 'paid' : o.cancelled ? 'void' : 'unpaid' });
       }
     }
-    orders.sort((a, b) => b.date - a.date);
-    res.json({ orders });
+    // Progress set by the office on the order desk (packed, ready for pick-up, delivery date…).
+    try {
+      const token = (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+      const r = await fetch(`${SUPABASE_URL}/rest/v1/rpc/order_progress`, { method: 'POST',
+        headers: { apikey: SUPABASE_KEY, Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ p_ids: orders.map((o) => o.id) }) });
+      const rows = r.ok ? await r.json() : [];
+      const byId = Object.fromEntries(rows.map((x) => [x.order_id, x]));
+      for (const o of orders) o.progress = progressLabel(o, byId[o.id]);
+    } catch { for (const o of orders) o.progress = progressLabel(o, null); }
+    // Only send what the customer needs to see.
+    res.json({ orders: orders.sort((a, b) => b.date - a.date).map((o) => ({
+      reference: o.reference, date: o.date, total: o.total, payment: o.payment, status: o.status, statusClass: o.statusClass,
+      progress: o.progress, payUrl: o.payUrl || null, items: o.items || [] })) });
   } catch (err) {
     console.error('my-orders error:', err.type, err.code, err.message);
     res.status(500).json({ error: 'Could not load your orders right now. Please try again later.' });
   }
 });
+
+// What a customer sees about where their order is up to.
+function progressLabel(o, st) {
+  const fmt = (d) => new Date(d + 'T00:00:00').toLocaleDateString('en-AU', { weekday: 'long', day: 'numeric', month: 'long' });
+  if (o.cancelled || (st && st.status === 'cancelled')) return { step: 'cancelled', text: 'Cancelled' };
+  const s = st ? st.status : 'new', date = st && st.delivery_date;
+  if (o.fulfilment === 'delivery') {
+    if (s === 'delivered') return { step: 'done', text: 'Delivered' };
+    if (s === 'packed') return { step: 'ready', text: date ? `Packed – delivery on ${fmt(date)}` : 'Packed – we’ll call to book your delivery' };
+    return { step: 'received', text: date ? `Order received – delivery booked for ${fmt(date)}` : 'Order received – we’ll call to book your delivery' };
+  }
+  if (s === 'collected') return { step: 'done', text: 'Collected' };
+  if (s === 'packed') return { step: 'ready', text: 'Ready for pick-up at our Auburn store' };
+  return { step: 'received', text: 'Order received – we’ll let you know when it’s ready' };
+}
 
 // True if the logged-in user is Big Hands office staff (checked with the user's own token).
 async function isOffice(req, user) {
@@ -213,49 +235,64 @@ async function isOffice(req, user) {
 }
 
 // Order desk: recent website orders from Stripe (paid online + pay in person), for office staff only.
-app.get('/api/office/orders', async (req, res) => {
+// ---- Order helpers: turn Stripe checkout sessions (paid online) and invoices (pay in person, phone, counter)
+// into one order shape used by the order desk, the customer database and customer accounts.
+function sessionToOrder(s, items) {
+  const ship = (s.collected_information && s.collected_information.shipping_details) || s.shipping_details || null;
+  const a = ship && ship.address;
+  const delivery = s.shipping_cost ? s.shipping_cost.amount_total > 0 : false;
+  return {
+    id: s.id, reference: s.id.slice(-8).toUpperCase(), created: s.created, total: s.amount_total / 100,
+    payment: s.payment_status === 'paid' ? 'Paid online' : 'Online – ' + s.payment_status, paid: s.payment_status === 'paid', origin: 'Website',
+    fulfilment: delivery ? 'delivery' : 'pickup',
+    customer: { name: (s.customer_details && s.customer_details.name) || (ship && ship.name) || '', email: s.customer_details && s.customer_details.email, phone: s.customer_details && s.customer_details.phone },
+    address: delivery && a ? [a.line1, a.line2, a.city, a.state, a.postal_code].filter(Boolean).join(', ') : '',
+    notes: '',
+    items: items ? items.map((i) => ({ description: i.description, detail: '', quantity: i.quantity })) : null,
+    cancelled: false,
+  };
+}
+const isWebsiteInvoice = (inv) => inv.metadata && inv.metadata.source === 'website' && inv.status !== 'draft';
+function invoiceToOrder(inv) {
+  const office = inv.metadata.channel === 'office';
+  const method = { card: 'card', cash: 'cash', transfer: 'bank transfer' }[inv.metadata.paid_method];
+  const payment = inv.status === 'paid'
+    ? (office && method ? `Paid (${method})` : 'Paid')
+    : (inv.metadata.payment === 'link' ? 'Payment link sent (unpaid)' : 'Pay in person (unpaid)');
+  return {
+    id: inv.id, reference: inv.number || inv.id.slice(-8), created: inv.created, total: inv.total / 100,
+    payment, paid: inv.status === 'paid', origin: office ? (inv.metadata.order_type === 'counter' ? 'Counter order' : 'Phone order') : 'Website',
+    payUrl: inv.status === 'open' && inv.metadata.payment === 'link' ? inv.hosted_invoice_url : null,
+    fulfilment: inv.metadata.fulfilment === 'delivery' ? 'delivery' : 'pickup',
+    customer: { name: inv.customer_name || inv.metadata.customer_name || '', email: inv.customer_email, phone: inv.customer_phone || inv.metadata.phone },
+    address: inv.metadata.address || '', notes: inv.metadata.notes || '',
+    items: inv.lines && inv.lines.data ? inv.lines.data.map((l) => ({ description: l.description, detail: '', quantity: l.quantity })) : null,
+    cancelled: inv.status === 'void' || inv.status === 'uncollectible',
+  };
+}
+// Reads up to `max` objects from a Stripe list, following pages.
+async function listAll(listFn, params, max) {
+  const out = [];
+  for await (const obj of listFn(params)) { out.push(obj); if (out.length >= max) break; }
+  return out;
+}
+async function officeGuard(req, res) {
   const user = await currentUser(req);
-  if (!user) return res.status(401).json({ error: 'Please log in again.' });
-  if (!(await isOffice(req, user))) return res.status(403).json({ error: 'Office staff only.' });
+  if (!user) { res.status(401).json({ error: 'Please log in again.' }); return null; }
+  if (!(await isOffice(req, user))) { res.status(403).json({ error: 'Office staff only.' }); return null; }
+  return user;
+}
+
+// Order desk: recent website orders from Stripe (paid online + pay in person + phone/counter), for office staff only.
+app.get('/api/office/orders', async (req, res) => {
+  if (!(await officeGuard(req, res))) return;
   if (!stripe) return res.json({ orders: [] });
   try {
-    const orders = [];
     const sessions = await stripe.checkout.sessions.list({ status: 'complete', limit: 50 });
-    await Promise.all(sessions.data.map(async (s) => {
-      const items = await stripe.checkout.sessions.listLineItems(s.id, { limit: 100 });
-      const ship = (s.collected_information && s.collected_information.shipping_details) || s.shipping_details || null;
-      const a = ship && ship.address;
-      const delivery = s.shipping_cost ? s.shipping_cost.amount_total > 0 : false;
-      orders.push({
-        id: s.id, reference: s.id.slice(-8).toUpperCase(), created: s.created, total: s.amount_total / 100,
-        payment: s.payment_status === 'paid' ? 'Paid online' : 'Online – ' + s.payment_status, paid: s.payment_status === 'paid', origin: 'Website',
-        fulfilment: delivery ? 'delivery' : 'pickup',
-        customer: { name: (s.customer_details && s.customer_details.name) || (ship && ship.name) || '', email: s.customer_details && s.customer_details.email, phone: s.customer_details && s.customer_details.phone },
-        address: delivery && a ? [a.line1, a.line2, a.city, a.state, a.postal_code].filter(Boolean).join(', ') : '',
-        notes: '',
-        items: items.data.map((i) => ({ description: i.description, detail: '', quantity: i.quantity })),
-        cancelled: false,
-      });
-    }));
+    const orders = await Promise.all(sessions.data.map(async (s) =>
+      sessionToOrder(s, (await stripe.checkout.sessions.listLineItems(s.id, { limit: 100 })).data)));
     const invoices = await stripe.invoices.list({ limit: 50 });
-    for (const inv of invoices.data) {
-      if (!inv.metadata || inv.metadata.source !== 'website' || inv.status === 'draft') continue;
-      const office = inv.metadata.channel === 'office';
-      const method = { card: 'card', cash: 'cash', transfer: 'bank transfer' }[inv.metadata.paid_method];
-      const payment = inv.status === 'paid'
-        ? (office && method ? `Paid (${method})` : 'Paid')
-        : (inv.metadata.payment === 'link' ? 'Payment link sent (unpaid)' : 'Pay in person (unpaid)');
-      orders.push({
-        id: inv.id, reference: inv.number || inv.id.slice(-8), created: inv.created, total: inv.total / 100,
-        payment, paid: inv.status === 'paid', origin: office ? (inv.metadata.order_type === 'counter' ? 'Counter order' : 'Phone order') : 'Website',
-        payUrl: inv.status === 'open' && inv.metadata.payment === 'link' ? inv.hosted_invoice_url : null,
-        fulfilment: inv.metadata.fulfilment === 'delivery' ? 'delivery' : 'pickup',
-        customer: { name: inv.customer_name || inv.metadata.customer_name || '', email: inv.customer_email, phone: inv.customer_phone || inv.metadata.phone },
-        address: inv.metadata.address || '', notes: inv.metadata.notes || '',
-        items: inv.lines.data.map((l) => ({ description: l.description, detail: '', quantity: l.quantity })),
-        cancelled: inv.status === 'void' || inv.status === 'uncollectible',
-      });
-    }
+    for (const inv of invoices.data) if (isWebsiteInvoice(inv)) orders.push(invoiceToOrder(inv));
     orders.sort((a, b) => b.created - a.created);
     res.json({ orders });
   } catch (err) {
@@ -264,12 +301,67 @@ app.get('/api/office/orders', async (req, res) => {
   }
 });
 
+// One order with its items (customer database detail view).
+app.get('/api/office/order/:id', async (req, res) => {
+  if (!(await officeGuard(req, res))) return;
+  if (!stripe) return res.status(503).json({ error: 'Stripe is not configured.' });
+  const id = String(req.params.id);
+  try {
+    if (id.startsWith('cs_')) {
+      const s = await stripe.checkout.sessions.retrieve(id);
+      return res.json({ order: sessionToOrder(s, (await stripe.checkout.sessions.listLineItems(id, { limit: 100 })).data) });
+    }
+    if (id.startsWith('in_')) {
+      const inv = await stripe.invoices.retrieve(id);
+      if (!isWebsiteInvoice(inv)) return res.status(404).json({ error: 'Order not found.' });
+      return res.json({ order: invoiceToOrder(inv) });
+    }
+    res.status(404).json({ error: 'Order not found.' });
+  } catch (err) {
+    res.status(404).json({ error: 'Order not found.' });
+  }
+});
+
+// Customer database: everyone who has ordered (website, phone, counter), grouped by email (or phone if no email).
+app.get('/api/office/customers', async (req, res) => {
+  if (!(await officeGuard(req, res))) return;
+  if (!stripe) return res.json({ customers: [] });
+  try {
+    const [sessions, invoices] = await Promise.all([
+      listAll((p) => stripe.checkout.sessions.list(p), { status: 'complete', limit: 100 }, 1000),
+      listAll((p) => stripe.invoices.list(p), { limit: 100 }, 1000),
+    ]);
+    const orders = sessions.map((s) => sessionToOrder(s, null)).concat(invoices.filter(isWebsiteInvoice).map(invoiceToOrder));
+    const byKey = new Map();
+    for (const o of orders) {
+      const email = (o.customer.email || '').toLowerCase().trim();
+      const digits = String(o.customer.phone || '').replace(/\D/g, '');
+      const key = email || (digits ? 'phone:' + digits : 'name:' + (o.customer.name || 'unknown').toLowerCase());
+      if (!byKey.has(key)) byKey.set(key, { key, name: '', email: email || '', phone: '', orders: [] });
+      const c = byKey.get(key);
+      if (!c.name && o.customer.name) c.name = o.customer.name;
+      if (!c.phone && o.customer.phone) c.phone = o.customer.phone;
+      c.orders.push({ id: o.id, reference: o.reference, created: o.created, total: o.total, paid: o.paid, payment: o.payment,
+                      origin: o.origin, fulfilment: o.fulfilment, cancelled: o.cancelled });
+    }
+    const customers = [...byKey.values()].map((c) => {
+      c.orders.sort((a, b) => b.created - a.created);
+      const live = c.orders.filter((o) => !o.cancelled);
+      return { ...c, orderCount: live.length, totalSpent: live.reduce((s, o) => s + o.total, 0),
+               unpaid: live.filter((o) => !o.paid).reduce((s, o) => s + o.total, 0), lastOrder: c.orders[0] ? c.orders[0].created : 0 };
+    }).sort((a, b) => b.lastOrder - a.lastOrder);
+    res.json({ customers, scanned: { online: sessions.length, invoices: invoices.length } });
+  } catch (err) {
+    console.error('customers error:', err.type, err.code, err.message);
+    res.status(500).json({ error: 'Could not load customers from Stripe: ' + (err.message || 'unknown error') });
+  }
+});
+
 // Phone / counter orders entered by office staff. Recorded in Stripe as an invoice so they appear on the order desk.
 // payment: 'paid' (paid at the counter), 'later' (pay on pick-up/delivery), 'link' (Stripe emails the customer a payment link)
 app.post('/api/office/orders', async (req, res) => {
-  const user = await currentUser(req);
-  if (!user) return res.status(401).json({ error: 'Please log in again.' });
-  if (!(await isOffice(req, user))) return res.status(403).json({ error: 'Office staff only.' });
+  const user = await officeGuard(req, res);
+  if (!user) return;
   if (!stripe) return res.status(503).json({ error: 'Stripe is not configured.' });
   const b = req.body || {};
   const name = clean(b.name, 100), phone = clean(b.phone, 40), email = clean(b.email, 200).toLowerCase();

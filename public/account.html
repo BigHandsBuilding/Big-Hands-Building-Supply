@@ -74,10 +74,21 @@ async function renderOrders() {
       <div class="list-card">
         <h3>Order ${esc(o.reference)} <span class="status ${esc(o.statusClass)}">${esc(o.status)}</span></h3>
         <div class="meta"><span>${new Date(o.date * 1000).toLocaleDateString('en-AU', { day: 'numeric', month: 'short', year: 'numeric' })}</span><span>${esc(o.payment)}</span><span><strong>${money(o.total)}</strong></span></div>
+        ${o.progress ? progressHtml(o.progress) : ''}
+        ${o.payUrl ? `<p style="margin:0 0 10px"><a class="btn" href="${esc(o.payUrl)}" target="_blank" rel="noopener">Pay now ${money(o.total)}</a></p>` : ''}
         <ul style="margin:0;padding-left:20px">${o.items.map((i) => `<li>${i.quantity} × ${esc(i.description)}</li>`).join('')}</ul>
         <p style="margin:10px 0 0"><a href="/post-job?order=${encodeURIComponent(o.reference)}">Need someone to install this? Request an installer →</a></p>
       </div>`).join('') + '<p class="muted">Orders are matched to the email you used at checkout.</p>';
   } catch (e) { if (seq === tabSeq) tab.innerHTML = `<p class="error">${esc(e.message)}</p>`; }
+}
+
+// Order progress: Received → Ready / Packed → Collected / Delivered
+function progressHtml(p) {
+  if (p.step === 'cancelled') return `<p class="muted" style="margin:0 0 10px">${esc(p.text)}</p>`;
+  const steps = ['received', 'ready', 'done'], at = steps.indexOf(p.step);
+  return `<div style="margin:6px 0 12px"><div style="display:flex;gap:6px;max-width:420px">${steps.map((x, i) =>
+    `<span style="flex:1;height:6px;border-radius:3px;background:${i <= at ? 'var(--brand)' : 'var(--line)'}"></span>`).join('')}</div>
+    <strong style="display:block;margin-top:6px;color:var(--brand)">${esc(p.text)}</strong></div>`;
 }
 
 async function renderJobs() {
