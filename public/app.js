@@ -105,7 +105,7 @@ async function renderChrome() {
       <nav class="main"><div class="wrap">
         <a href="/">Home</a>
         <div class="dd" tabindex="0"><span>Our Products ▾</span><div class="dd-menu" id="nav-cats"><a href="/shop">All Products</a></div></div>
-        <a href="/installation-guides/">Installation Guides</a>
+        <a href="/installation-guides">Installation Guides</a>
         <a href="/about">About Us</a>
         <a href="/contact">Contact Us</a>
         <a href="/contact#quote">Get a Quote</a>
@@ -115,7 +115,7 @@ async function renderChrome() {
     <footer class="site"><div class="wrap">
       <div class="cols">
         <div><img src="/img/logo.png" alt="" style="height:70px;background:#fff;border-radius:4px;padding:4px"><p>${esc(SITE.addressNote.replace('Opposite', 'We are conveniently located in Auburn, just opposite'))}.</p></div>
-        <div><h4>Quick Links</h4><a href="/">Home</a><a href="/about">About Us</a><a href="/shop">Shop</a><a href="/installation-guides/">Installation Guides</a><a href="/contact">Contact Us</a><a href="/contact#quote">Get a Quote</a></div>
+        <div><h4>Quick Links</h4><a href="/">Home</a><a href="/about">About Us</a><a href="/shop">Shop</a><a href="/installation-guides">Installation Guides</a><a href="/contact">Contact Us</a><a href="/contact#quote">Get a Quote</a></div>
         <div><h4>Products</h4><div id="foot-cats"></div></div>
         <div><h4>Contact Info</h4><p>📍 ${esc(SITE.address)}</p><a href="mailto:${SITE.email}">✉ ${SITE.email}</a><a href="tel:${SITE.phone.replace(/\s/g, '')}">📞 ${SITE.phone}</a></div>
       </div>
