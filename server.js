@@ -63,8 +63,8 @@ app.post('/api/checkout', async (req, res) => {
         unit_amount: Math.round(variant.price * 100),
         tax_behavior: 'inclusive',
         product_data: {
-          name: product.title,
-          ...(variant.options.length && variant.title !== product.title ? { description: variant.title } : {}),
+          // Size/colour goes in the name so it shows on receipts, the order desk and packing lists.
+          name: variant.options.length && variant.title !== product.title ? `${product.title} – ${variant.title}` : product.title,
           ...(image ? { images: image } : {}),
           metadata: { handle: product.handle, variant_id: variant.id, sku: variant.sku },
         },
@@ -198,6 +198,63 @@ app.get('/api/my-orders', async (req, res) => {
   } catch (err) {
     console.error('my-orders error:', err.type, err.code, err.message);
     res.status(500).json({ error: 'Could not load your orders right now. Please try again later.' });
+  }
+});
+
+// True if the logged-in user is Big Hands office staff (checked with the user's own token).
+async function isOffice(req, user) {
+  const token = (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+  try {
+    const r = await fetch(`${SUPABASE_URL}/rest/v1/profiles?id=eq.${encodeURIComponent(user.id)}&select=role`, {
+      headers: { apikey: SUPABASE_KEY, Authorization: `Bearer ${token}` } });
+    const rows = await r.json();
+    return Array.isArray(rows) && rows[0] && rows[0].role === 'admin';
+  } catch { return false; }
+}
+
+// Order desk: recent website orders from Stripe (paid online + pay in person), for office staff only.
+app.get('/api/office/orders', async (req, res) => {
+  const user = await currentUser(req);
+  if (!user) return res.status(401).json({ error: 'Please log in again.' });
+  if (!(await isOffice(req, user))) return res.status(403).json({ error: 'Office staff only.' });
+  if (!stripe) return res.json({ orders: [] });
+  try {
+    const orders = [];
+    const sessions = await stripe.checkout.sessions.list({ status: 'complete', limit: 50 });
+    await Promise.all(sessions.data.map(async (s) => {
+      const items = await stripe.checkout.sessions.listLineItems(s.id, { limit: 100 });
+      const ship = (s.collected_information && s.collected_information.shipping_details) || s.shipping_details || null;
+      const a = ship && ship.address;
+      const delivery = s.shipping_cost ? s.shipping_cost.amount_total > 0 : false;
+      orders.push({
+        id: s.id, reference: s.id.slice(-8).toUpperCase(), created: s.created, total: s.amount_total / 100,
+        payment: s.payment_status === 'paid' ? 'Paid online' : 'Online – ' + s.payment_status, paid: s.payment_status === 'paid',
+        fulfilment: delivery ? 'delivery' : 'pickup',
+        customer: { name: (s.customer_details && s.customer_details.name) || (ship && ship.name) || '', email: s.customer_details && s.customer_details.email, phone: s.customer_details && s.customer_details.phone },
+        address: delivery && a ? [a.line1, a.line2, a.city, a.state, a.postal_code].filter(Boolean).join(', ') : '',
+        notes: '',
+        items: items.data.map((i) => ({ description: i.description, detail: '', quantity: i.quantity })),
+        cancelled: false,
+      });
+    }));
+    const invoices = await stripe.invoices.list({ limit: 50 });
+    for (const inv of invoices.data) {
+      if (!inv.metadata || inv.metadata.source !== 'website' || inv.status === 'draft') continue;
+      orders.push({
+        id: inv.id, reference: inv.number || inv.id.slice(-8), created: inv.created, total: inv.total / 100,
+        payment: inv.status === 'paid' ? 'Paid in person' : 'Pay in person (unpaid)', paid: inv.status === 'paid',
+        fulfilment: inv.metadata.fulfilment === 'delivery' ? 'delivery' : 'pickup',
+        customer: { name: inv.customer_name || '', email: inv.customer_email, phone: inv.customer_phone || inv.metadata.phone },
+        address: inv.metadata.address || '', notes: inv.metadata.notes || '',
+        items: inv.lines.data.map((l) => ({ description: l.description, detail: '', quantity: l.quantity })),
+        cancelled: inv.status === 'void' || inv.status === 'uncollectible',
+      });
+    }
+    orders.sort((a, b) => b.created - a.created);
+    res.json({ orders });
+  } catch (err) {
+    console.error('office orders error:', err.type, err.code, err.message);
+    res.status(500).json({ error: 'Could not load orders from Stripe: ' + (err.message || 'unknown error') });
   }
 });
 

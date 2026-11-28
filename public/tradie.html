@@ -14,7 +14,7 @@
 <section><div class="wrap" id="root">Loading…</div></section>
 <script>
 const root = document.getElementById('root');
-let me, commission = null, tabSeq = 0;
+let me, trialDays = 30, tabSeq = 0;
 
 async function start() {
   const s = await Auth.session();
@@ -27,9 +27,16 @@ async function start() {
       <p><a class="btn ghost" href="/account">My account</a> <button class="btn ghost" onclick="Auth.signOut()">Log out</button></p></div>`;
     return;
   }
-  const { data } = await sb.from('settings').select('value').eq('key', 'commission_percent').single();
-  commission = data ? Number(data.value) : null;
-  root.innerHTML = `
+  const { data } = await sb.from('settings').select('value').eq('key', 'trial_days').single();
+  if (data) trialDays = Number(data.value);
+  let banner = '';
+  if (me.trial_started_at) {
+    const end = new Date(new Date(me.trial_started_at).getTime() + trialDays * 864e5), left = Math.ceil((end - Date.now()) / 864e5);
+    banner = left > 0
+      ? `<div class="info-box" style="margin-bottom:20px"><strong>🎉 Free trial — ${left} day${left === 1 ? '' : 's'} left</strong> (until ${end.toLocaleDateString('en-AU', { day: 'numeric', month: 'long' })}). Accept as many jobs as you like. Please mark each job as won or not under <em>My accepted jobs</em>.</div>`
+      : `<div class="info-box" style="margin-bottom:20px"><strong>Your free trial has finished.</strong> We’ll be in touch about staying on the jobs board — or call us on 1300 242 799.</div>`;
+  }
+  root.innerHTML = banner + `
     <div class="tabs"><button data-tab="open" class="active">Available jobs</button><button data-tab="mine">My accepted jobs</button></div>
     <div id="tab"></div>
     <p style="margin-top:32px" class="muted">Logged in as ${esc(me.business_name || me.full_name || me.email)} · <a href="/account">My details</a> · <a href="/connection-terms">Connection terms</a> · <a href="#" onclick="Auth.signOut();return false">Log out</a></p>`;
@@ -75,11 +82,11 @@ function acceptModal(job) {
     <h2 id="m-title" style="margin-top:0">Accept “${esc(job.title)}”?</h2>
     <p>You’ll get the customer’s name, phone, email and address straight away. Please contact them promptly.</p>
     <div class="terms-box">
-      <p style="margin-top:0"><strong>Connection fee:</strong> by accepting, you agree to pay Big Hands Building Supplies a connection fee of <strong>${commission != null ? commission + '%' : 'the agreed percentage'}</strong> of the installation price you agree with this customer, if the job goes ahead. We’ll invoice you for it.</p>
+      <p style="margin-top:0">Please contact the customer promptly, and let us know under <strong>My accepted jobs</strong> whether you won the job.</p>
       <p>You are an independent business, not an employee or agent of Big Hands. Big Hands only introduces you to the customer and is not a party to any quote, contract, payment, warranty or dispute between you and the customer. You are responsible for holding the licences and insurance the work requires and for doing the work safely and to the relevant standards.</p>
       <p style="margin-bottom:0">Full details: <a href="/connection-terms" target="_blank">connection service terms</a>.</p>
     </div>
-    <label class="check"><input type="checkbox" id="m-terms"> I agree to the connection service terms and the connection fee above.</label>
+    <label class="check"><input type="checkbox" id="m-terms"> I agree to the connection service terms.</label>
     <p id="m-msg" class="error"></p>
     <p style="display:flex;gap:10px;flex-wrap:wrap"><button class="btn" id="m-ok">Accept job</button><button class="btn ghost" id="m-cancel">Cancel</button></p>
   </div>`;
@@ -117,8 +124,25 @@ async function renderMine() {
     return `<div class="list-card"><h3>${esc(j.title)}</h3>${jobMeta(j)}
       <p style="margin:0 0 8px;white-space:pre-line">${esc(j.description)}</p>
       ${c ? `<div class="contact-reveal">${contactHtml(c)}</div>` : ''}
-      <p class="muted" style="margin:8px 0 0">Accepted ${new Date(j.claimed_at).toLocaleDateString('en-AU')} · connection fee ${j.commission_percent != null ? Number(j.commission_percent) + '%' : ''}</p></div>`;
+      <p class="muted" style="margin:8px 0 0">Accepted ${new Date(j.claimed_at).toLocaleDateString('en-AU')}</p>
+      <form class="outcome" data-job="${j.id}" style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;margin-top:10px">
+        <label style="font-size:14px">How did it go?<br><select name="outcome">
+          <option value="pending" ${j.outcome === 'pending' ? 'selected' : ''}>Still quoting</option>
+          <option value="won" ${j.outcome === 'won' ? 'selected' : ''}>Won the job</option>
+          <option value="lost" ${j.outcome === 'lost' ? 'selected' : ''}>Didn’t go ahead</option></select></label>
+        <label style="font-size:14px" ${j.outcome === 'won' ? '' : 'hidden'} class="price">Agreed price (AUD)<br><input name="price" type="number" min="0" step="1" value="${j.agreed_price != null ? Number(j.agreed_price) : ''}" style="width:130px"></label>
+        <button class="btn" style="padding:8px 14px;font-size:13px">Save</button>
+      </form></div>`;
   }).join('');
+  tab.querySelectorAll('form.outcome').forEach((f) => {
+    f.outcome.onchange = () => { f.querySelector('.price').hidden = f.outcome.value !== 'won'; };
+    f.onsubmit = async (e) => {
+      e.preventDefault();
+      const price = f.price.value === '' ? null : Number(f.price.value);
+      const { error } = await sb.rpc('set_job_outcome', { p_job_id: +f.dataset.job, p_outcome: f.outcome.value, p_agreed_price: f.outcome.value === 'won' ? price : null });
+      error ? alert(friendlyError(error)) : toast('Saved — thanks!');
+    };
+  });
 }
 
 start();

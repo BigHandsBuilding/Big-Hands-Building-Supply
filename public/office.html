@@ -6,87 +6,243 @@
 <link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Karla:wght@400;600&family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/styles.css"><script src="/app.js"></script><script src="/vendor/supabase.js"></script><script src="/auth.js"></script>
 </head><body>
-<div class="page-head"><div class="wrap">
+<div class="page-head no-print"><div class="wrap">
   <div class="crumbs"><a href="/">Home</a> / Office</div>
   <h1>Office dashboard</h1>
-  <p class="muted" style="margin:0">Installer jobs, connection fees and partner tradies.</p>
+  <p class="muted" style="margin:0">Website orders, installer jobs and partner tradies.</p>
 </div></div>
-<section><div class="wrap" id="root">Loading…</div></section>
+<section class="no-print"><div class="wrap" id="root">Loading…</div></section>
+<div id="print-area"></div>
 <script>
 const root = document.getElementById('root');
-const COMMISSION_STATES = ['none', 'due', 'invoiced', 'paid', 'waived'];
+let tabSeq = 0, settings = {};
+const fmtDate = (d) => new Date(d).toLocaleDateString('en-AU', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
+const todayISO = () => { const d = new Date(); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 10); };
 
 async function start() {
   const s = await Auth.session();
   if (!s) return renderLogin(root, { title: 'Office login', onDone: start });
   const me = await Auth.profile();
   if (!me || me.role !== 'admin') { root.innerHTML = '<p>This page is for Big Hands office staff only. <a href="/account">Go to my account</a></p>'; return; }
-  root.innerHTML = `<div class="tabs"><button data-tab="jobs" class="active">Installer jobs</button><button data-tab="tradies">Tradies</button><button data-tab="settings">Settings</button></div><div id="tab"></div>`;
-  const tabs = { jobs: renderJobs, tradies: renderTradies, settings: renderSettings };
+  const { data } = await sb.from('settings').select('key, value');
+  settings = Object.fromEntries((data || []).map((r) => [r.key, r.value]));
+  root.innerHTML = `<div class="tabs"><button data-tab="orders" class="active">Orders</button><button data-tab="jobs">Installer jobs</button><button data-tab="tradies">Tradies</button><button data-tab="settings">Settings</button></div><div id="tab"></div>`;
+  const tabs = { orders: renderOrders, jobs: renderJobs, tradies: renderTradies, settings: renderSettings };
   root.querySelectorAll('[data-tab]').forEach((b) => b.onclick = () => {
     root.querySelectorAll('[data-tab]').forEach((x) => x.classList.toggle('active', x === b));
     tabs[b.dataset.tab]();
   });
-  renderJobs();
+  renderOrders();
 }
 
+/* ================= Orders ================= */
+let orders = [], statusById = {};
+const STATUS = { new: 'New', packed: 'Packed', collected: 'Collected', delivered: 'Delivered', cancelled: 'Cancelled' };
+const st = (o) => (o.cancelled ? 'cancelled' : (statusById[o.id] && statusById[o.id].status) || 'new');
+const ddate = (o) => statusById[o.id] && statusById[o.id].delivery_date;
+
+async function renderOrders() {
+  const tab = document.getElementById('tab'), seq = ++tabSeq;
+  tab.innerHTML = 'Loading orders…';
+  try {
+    const s = await Auth.session();
+    const res = await fetch('/api/office/orders', { headers: { Authorization: 'Bearer ' + s.access_token } });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Could not load orders');
+    orders = data.orders;
+    const ids = orders.map((o) => o.id);
+    const { data: rows, error } = ids.length ? await sb.from('order_status').select('*').in('order_id', ids) : { data: [] };
+    if (error) throw error;
+    statusById = Object.fromEntries(rows.map((r) => [r.order_id, r]));
+  } catch (e) { if (seq === tabSeq) tab.innerHTML = `<p class="error">${esc(friendlyError(e))}</p>`; return; }
+  if (seq !== tabSeq) return;
+  const today = todayISO();
+  const todays = orders.filter((o) => o.fulfilment === 'delivery' && ddate(o) === today && !['delivered', 'cancelled'].includes(st(o)));
+  const unscheduled = orders.filter((o) => o.fulfilment === 'delivery' && !ddate(o) && !['delivered', 'cancelled'].includes(st(o)));
+  tab.innerHTML = `
+    <div class="toolbar">
+      <div class="chips" id="o-filter" style="margin:0">
+        <a href="#" class="chip active" data-f="active">To do</a><a href="#" class="chip" data-f="pickup">Pick-ups</a><a href="#" class="chip" data-f="delivery">Deliveries</a>
+        <a href="#" class="chip" data-f="today">Today’s deliveries (${todays.length})</a><a href="#" class="chip" data-f="done">Completed</a><a href="#" class="chip" data-f="all">All</a>
+      </div>
+      <button class="btn" id="print-today" ${todays.length ? '' : 'disabled'}>🖨 Print today’s deliveries (${todays.length})</button>
+    </div>
+    ${unscheduled.length ? `<div class="alert">${unscheduled.length} delivery order${unscheduled.length === 1 ? '' : 's'} still need${unscheduled.length === 1 ? 's' : ''} a delivery date.</div>` : ''}
+    <div class="table-scroll"><table class="admin"><thead><tr><th>Order</th><th>Customer</th><th>Items</th><th>Pick-up / delivery</th><th>Status</th><th></th></tr></thead><tbody id="o-rows"></tbody></table></div>
+    <p class="muted">Shows the latest 50 online and 50 pay-in-person orders. Pay-in-person orders are marked paid in Stripe (Invoices → Mark as paid).</p>`;
+  let filter = 'active';
+  const draw = () => {
+    const list = orders.filter((o) => {
+      const s = st(o);
+      if (filter === 'active') return ['new', 'packed'].includes(s);
+      if (filter === 'pickup') return o.fulfilment === 'pickup' && ['new', 'packed'].includes(s);
+      if (filter === 'delivery') return o.fulfilment === 'delivery' && ['new', 'packed'].includes(s);
+      if (filter === 'today') return todays.includes(o);
+      if (filter === 'done') return ['collected', 'delivered', 'cancelled'].includes(s);
+      return true;
+    });
+    document.getElementById('o-rows').innerHTML = list.map((o) => {
+      const s = st(o), count = o.items.reduce((n, i) => n + i.quantity, 0);
+      const finalState = o.fulfilment === 'delivery' ? 'delivered' : 'collected';
+      return `<tr>
+        <td><strong>#${esc(o.reference)}</strong><br><span class="muted">${fmtDate(o.created * 1000)}</span><br>${money(o.total)}<br><span class="status ${o.paid ? 'paid' : 'unpaid'}">${esc(o.payment)}</span></td>
+        <td>${esc(o.customer.name)}<br>${o.customer.phone ? `<a href="tel:${esc(o.customer.phone)}">${esc(o.customer.phone)}</a><br>` : ''}<span class="muted">${esc(o.customer.email || '')}</span></td>
+        <td>${o.items.slice(0, 4).map((i) => `${i.quantity} × ${esc(i.description)}`).join('<br>')}${o.items.length > 4 ? `<br><span class="muted">+ ${o.items.length - 4} more</span>` : ''}<br><span class="muted">${count} item${count === 1 ? '' : 's'}</span>${o.notes ? `<br><em>“${esc(o.notes)}”</em>` : ''}</td>
+        <td>${o.fulfilment === 'delivery'
+          ? `<strong>🚚 Delivery</strong><br><span class="muted">${esc(o.address || 'Address not given')}</span><br><label class="muted" style="font-size:12px">Delivery date<br><input type="date" data-date="${o.id}" value="${esc(ddate(o) || '')}"></label>`
+          : '<strong>🏬 Pick up</strong><br><span class="muted">Auburn store</span>'}</td>
+        <td>${o.cancelled ? '<span class="status void">Cancelled</span>' : `<select data-status="${o.id}">${['new', 'packed', finalState, 'cancelled'].map((k) => `<option value="${k}" ${k === s ? 'selected' : ''}>${STATUS[k]}</option>`).join('')}</select>`}
+          ${statusById[o.id] && statusById[o.id].printed_at ? `<br><span class="muted" style="font-size:12px">Printed ${new Date(statusById[o.id].printed_at).toLocaleDateString('en-AU')}</span>` : ''}</td>
+        <td><button class="btn" style="padding:8px 12px;font-size:13px" data-print="${o.id}">🖨 Packing list</button></td></tr>`;
+    }).join('') || '<tr><td colspan="6">No orders here.</td></tr>';
+    document.querySelectorAll('[data-status]').forEach((el) => el.onchange = () => saveStatus(el.dataset.status, { status: el.value }).then(draw));
+    document.querySelectorAll('[data-date]').forEach((el) => el.onchange = () => saveStatus(el.dataset.date, { delivery_date: el.value || null }).then(() => renderOrders()));
+    document.querySelectorAll('[data-print]').forEach((el) => el.onclick = () => printOrders([orders.find((o) => o.id === el.dataset.print)]));
+  };
+  document.querySelectorAll('#o-filter [data-f]').forEach((c) => c.onclick = (e) => {
+    e.preventDefault(); filter = c.dataset.f;
+    document.querySelectorAll('#o-filter .chip').forEach((x) => x.classList.toggle('active', x === c)); draw();
+  });
+  document.getElementById('print-today').onclick = () => printOrders(todays);
+  draw();
+}
+
+async function saveStatus(orderId, changes) {
+  const cur = statusById[orderId] || { order_id: orderId, status: 'new' };
+  const s = await Auth.session();
+  const row = { order_id: orderId, status: cur.status, delivery_date: cur.delivery_date || null, printed_at: cur.printed_at || null, ...changes, updated_at: new Date().toISOString(), updated_by: s.user.id };
+  const { data, error } = await sb.from('order_status').upsert(row).select().single();
+  if (error) { alert(friendlyError(error)); return; }
+  statusById[orderId] = data; toast('Saved');
+}
+
+function packingList(o) {
+  const delivery = o.fulfilment === 'delivery';
+  return `<div class="packing">
+    <div class="pk-head">
+      <div><img src="/img/logo.png" alt="" style="height:56px"><div style="font-size:12px">60-68 Hampstead Road, Auburn NSW 2144 · 1300 242 799</div></div>
+      <div style="text-align:right"><div class="pk-title">PACKING LIST</div><div class="pk-ref">Order #${esc(o.reference)}</div><div>Ordered ${fmtDate(o.created * 1000)}</div></div>
+    </div>
+    <div class="pk-mode">${delivery ? `DELIVERY${ddate(o) ? ' – ' + fmtDate(ddate(o) + 'T00:00') : ' – date to be confirmed'}` : 'CUSTOMER PICK-UP'}</div>
+    <table class="pk-info"><tr>
+      <td><strong>Customer</strong><br>${esc(o.customer.name)}<br>${esc(o.customer.phone || '')}<br>${esc(o.customer.email || '')}</td>
+      <td><strong>${delivery ? 'Deliver to' : 'Collect from'}</strong><br>${delivery ? esc(o.address || 'Address not given — call customer') : 'Big Hands warehouse, Auburn'}</td>
+      <td><strong>Payment</strong><br>${esc(o.payment)}<br>Total ${money(o.total)}</td>
+    </tr></table>
+    <table class="pk-items"><thead><tr><th style="width:60px">Qty</th><th>Item</th><th style="width:70px">Picked</th></tr></thead>
+      <tbody>${o.items.map((i) => `<tr><td class="pk-qty">${i.quantity}</td><td>${esc(i.description)}</td><td class="pk-box">☐</td></tr>`).join('')}</tbody></table>
+    ${o.notes ? `<div class="pk-notes"><strong>Customer notes:</strong> ${esc(o.notes)}</div>` : ''}
+    ${!o.paid ? `<div class="pk-notes"><strong>⚠ NOT YET PAID</strong> — collect ${money(o.total)}${delivery ? ' plus delivery' : ''} before handing over.</div>` : ''}
+    <table class="pk-sign"><tr><td>Picked by</td><td>Checked by</td><td>${delivery ? 'Received by (customer)' : 'Collected by (customer)'}</td><td>Date</td></tr></table>
+  </div>`;
+}
+
+async function printOrders(list) {
+  if (!list.length) return;
+  document.getElementById('print-area').innerHTML = list.map(packingList).join('');
+  const imgs = [...document.querySelectorAll('#print-area img')];
+  await Promise.all(imgs.map((i) => i.complete ? null : new Promise((r) => { i.onload = i.onerror = r; })));
+  window.print();
+  const now = new Date().toISOString();
+  for (const o of list) await saveStatus(o.id, { printed_at: now });
+  renderOrders();
+}
+
+/* ================= Installer jobs ================= */
 async function renderJobs() {
-  const tab = document.getElementById('tab');
+  const tab = document.getElementById('tab'), seq = ++tabSeq;
   tab.innerHTML = 'Loading…';
   const { data: jobs, error } = await sb.from('jobs')
     .select('*, job_contacts(*), tradie:profiles!jobs_tradie_id_fkey(full_name, business_name, email, phone)')
     .order('created_at', { ascending: false });
+  if (seq !== tabSeq) return;
   if (error) { tab.innerHTML = `<p class="error">${esc(friendlyError(error))}</p>`; return; }
-  const due = jobs.filter((j) => j.commission_status === 'due');
+  const won = jobs.filter((j) => j.outcome === 'won');
   tab.innerHTML = `
-    <p><strong>${jobs.filter((j) => j.status === 'open').length}</strong> open · <strong>${jobs.filter((j) => j.status === 'claimed').length}</strong> accepted · <strong>${due.length}</strong> connection fee${due.length === 1 ? '' : 's'} to invoice</p>
-    <div class="toolbar"><select id="f"><option value="">All jobs</option><option value="due">Fee to invoice</option><option value="open">Open</option><option value="claimed">Accepted</option><option value="closed">Closed</option></select></div>
-    <div class="table-scroll"><table class="admin"><thead><tr><th>#</th><th>Job</th><th>Customer</th><th>Tradie</th><th>Budget</th><th>Connection fee</th></tr></thead><tbody id="rows"></tbody></table></div>
-    <p class="muted">Fee estimate = customer’s budget × fee %. Invoice the tradie on the price they actually agreed with the customer.</p>`;
+    <p><strong>${jobs.filter((j) => j.status === 'open').length}</strong> open · <strong>${jobs.filter((j) => j.status === 'claimed').length}</strong> accepted · <strong>${won.length}</strong> won by tradies (${money(won.reduce((s, j) => s + Number(j.agreed_price || 0), 0))} recorded)</p>
+    <div class="toolbar"><select id="f"><option value="">All jobs</option><option value="open">Open</option><option value="claimed">Accepted</option><option value="closed">Closed</option></select></div>
+    <div class="table-scroll"><table class="admin"><thead><tr><th>#</th><th>Job</th><th>Customer</th><th>Tradie</th><th>Budget</th><th>Outcome</th></tr></thead><tbody id="rows"></tbody></table></div>`;
+  const OUT = { pending: 'Still quoting', won: 'Won', lost: 'Didn’t go ahead' };
   const draw = () => {
     const f = document.getElementById('f').value;
-    const list = jobs.filter((j) => !f || (f === 'due' ? j.commission_status === 'due' : j.status === f));
-    document.getElementById('rows').innerHTML = list.map((j) => {
+    document.getElementById('rows').innerHTML = jobs.filter((j) => !f || j.status === f).map((j) => {
       const c = Array.isArray(j.job_contacts) ? j.job_contacts[0] : j.job_contacts;
-      const est = j.budget != null && j.commission_percent != null ? money(j.budget * j.commission_percent / 100) : '—';
       return `<tr>
         <td>${j.id}</td>
         <td><strong>${esc(j.title)}</strong><br><span class="status ${j.status}">${j.status === 'claimed' ? 'accepted' : j.status}</span> ${esc(j.category)}<br>${esc(j.suburb)} ${esc(j.postcode)}<br><span class="muted">${new Date(j.created_at).toLocaleDateString('en-AU')}</span></td>
         <td>${c ? `${esc(c.name)}<br>${esc(c.phone)}<br>${esc(c.email)}` : ''}</td>
         <td>${j.tradie ? `${esc(j.tradie.business_name || j.tradie.full_name || '')}<br>${esc(j.tradie.email)}<br>${esc(j.tradie.phone || '')}<br><span class="muted">${new Date(j.claimed_at).toLocaleDateString('en-AU')}</span>` : '—'}</td>
         <td>${j.budget != null ? money(+j.budget) : '—'}</td>
-        <td>${j.status === 'claimed' ? `${Number(j.commission_percent)}% ≈ ${est}<br>
-          <select data-job="${j.id}">${COMMISSION_STATES.map((st) => `<option ${st === j.commission_status ? 'selected' : ''}>${st}</option>`).join('')}</select>` : '—'}</td></tr>`;
+        <td>${j.status === 'claimed' ? `${OUT[j.outcome]}${j.outcome === 'won' && j.agreed_price != null ? '<br>' + money(+j.agreed_price) : ''}` : '—'}</td></tr>`;
     }).join('') || '<tr><td colspan="6">No jobs.</td></tr>';
-    document.querySelectorAll('[data-job]').forEach((sel) => sel.onchange = async () => {
-      const { error } = await sb.from('jobs').update({ commission_status: sel.value }).eq('id', +sel.dataset.job);
-      if (error) alert(friendlyError(error)); else toast('Saved');
-    });
   };
   document.getElementById('f').onchange = draw;
   draw();
 }
 
+/* ================= Tradies & trials ================= */
+function trialSummary(p, jobs) {
+  const days = Number(settings.trial_days || 30);
+  if (!p || !p.trial_started_at) return null;
+  const startD = new Date(p.trial_started_at), end = new Date(startD.getTime() + days * 864e5);
+  const mine = jobs.filter((j) => j.tradie_id === p.id && new Date(j.claimed_at) >= startD);
+  const won = mine.filter((j) => j.outcome === 'won');
+  return {
+    start: startD, end, daysLeft: Math.ceil((end - Date.now()) / 864e5),
+    accepted: mine.length, won: won.length,
+    wonValue: won.reduce((s, j) => s + Number(j.agreed_price || 0), 0),
+    budgets: mine.reduce((s, j) => s + Number(j.budget || 0), 0),
+  };
+}
+
+function trialEmail(p, t) {
+  const first = (p.full_name || '').split(' ')[0] || 'there';
+  const endTxt = t.end.toLocaleDateString('en-AU', { day: 'numeric', month: 'long', year: 'numeric' });
+  const valueLine = t.wonValue > 0 ? `• Value of jobs you won: ${money(t.wonValue)}` : (t.budgets > 0 ? `• Customer budgets on the jobs you accepted: ${money(t.budgets)}` : '');
+  const body = `Hi ${first},
+
+Your free trial on the Big Hands Building Supplies jobs board ${t.daysLeft > 0 ? 'finishes on' : 'finished on'} ${endTxt}. Here's how it went:
+
+• Customer jobs you accepted: ${t.accepted}
+• Jobs you won: ${t.won}
+${valueLine}
+
+We'd love to keep sending installation work your way. To stay on the jobs board after your trial, it's a monthly plan of $____ per month. You can pay automatically by card, or pay in person at our Auburn store.
+
+If you have any questions, just reply to this email or call us on 1300 242 799.
+
+Kind regards,
+Big Hands Building Supplies`;
+  return `mailto:${encodeURIComponent(p.email)}?subject=${encodeURIComponent('Your Big Hands jobs board trial – how it went')}&body=${encodeURIComponent(body)}`;
+}
+
 async function renderTradies() {
-  const tab = document.getElementById('tab');
+  const tab = document.getElementById('tab'), seq = ++tabSeq;
   tab.innerHTML = 'Loading…';
-  const [{ data: roles, error }, { data: profiles }] = await Promise.all([
+  const [{ data: roles, error }, { data: profiles }, { data: jobs }] = await Promise.all([
     sb.from('staff_roles').select('*').order('added_at'),
-    sb.from('profiles').select('email, full_name, business_name, phone, abn, trades, tradie_terms_accepted_at').neq('role', 'customer'),
+    sb.from('profiles').select('id, email, full_name, business_name, phone, abn, trades, tradie_terms_accepted_at, trial_started_at, role').neq('role', 'customer'),
+    sb.from('jobs').select('id, tradie_id, claimed_at, outcome, agreed_price, budget').not('tradie_id', 'is', null),
   ]);
+  if (seq !== tabSeq) return;
   if (error) { tab.innerHTML = `<p class="error">${esc(friendlyError(error))}</p>`; return; }
   const byEmail = Object.fromEntries((profiles || []).map((p) => [p.email, p]));
   tab.innerHTML = `
     <form class="form" id="add" style="max-width:640px">
-      <div><label for="t-email">Tradie’s email</label><input id="t-email" type="email" required placeholder="tradie@example.com"></div>
+      <div><label for="t-email">Email</label><input id="t-email" type="email" required placeholder="tradie@example.com"></div>
       <div><label for="t-role">Access</label><select id="t-role"><option value="tradie">Tradie (jobs board)</option><option value="admin">Office staff</option></select></div>
-      <div class="full"><button class="btn">Add</button> <span class="muted">They then create an account (or log in) at <a href="/tradie">/tradie</a> with this email.</span></div>
+      <div class="full"><button class="btn">Add</button> <span class="muted">They then create an account (or log in) at <a href="/tradie">/tradie</a> with this email. Their ${esc(settings.trial_days || 30)}-day free trial starts when their account is active.</span></div>
     </form>
-    <div class="table-scroll" style="margin-top:20px"><table class="admin"><thead><tr><th>Email</th><th>Access</th><th>Account</th><th></th></tr></thead><tbody>
-      ${roles.map((r) => { const p = byEmail[r.email]; return `<tr><td>${esc(r.email)}</td><td>${r.role === 'admin' ? 'Office' : 'Tradie'}</td>
-        <td>${p ? `${esc(p.business_name || p.full_name || '')}${p.phone ? '<br>' + esc(p.phone) : ''}${p.abn ? '<br>ABN ' + esc(p.abn) : ''}${p.tradie_terms_accepted_at ? '<br><span class="muted">Terms accepted ' + new Date(p.tradie_terms_accepted_at).toLocaleDateString('en-AU') + '</span>' : ''}` : '<span class="muted">Not signed up yet</span>'}</td>
+    <div class="table-scroll" style="margin-top:20px"><table class="admin"><thead><tr><th>Email</th><th>Access</th><th>Account</th><th>Free trial</th><th></th></tr></thead><tbody>
+      ${roles.map((r) => { const p = byEmail[r.email]; const t = r.role === 'tradie' ? trialSummary(p, jobs || []) : null; return `<tr><td>${esc(r.email)}</td><td>${r.role === 'admin' ? 'Office' : 'Tradie'}</td>
+        <td>${p ? `${esc(p.business_name || p.full_name || '')}${p.phone ? '<br>' + esc(p.phone) : ''}${p.abn ? '<br>ABN ' + esc(p.abn) : ''}` : '<span class="muted">Not signed up yet</span>'}</td>
+        <td>${t ? `<span class="status ${t.daysLeft > 7 ? 'open' : t.daysLeft > 0 ? 'due' : 'closed'}">${t.daysLeft > 0 ? t.daysLeft + ' days left' : 'Trial ended'}</span><br>
+            <span class="muted">Ends ${t.end.toLocaleDateString('en-AU')}</span><br>${t.accepted} accepted · ${t.won} won${t.wonValue ? ' · ' + money(t.wonValue) : ''}<br>
+            ${t.daysLeft <= 7 ? `<a class="btn" style="padding:6px 10px;font-size:12px;margin-top:6px" href="${trialEmail(p, t)}">✉ Email trial summary</a>` : `<a href="${trialEmail(p, t)}" style="font-size:13px">Preview summary email</a>`}`
+          : (r.role === 'tradie' ? '<span class="muted">Starts when they sign up</span>' : '—')}</td>
         <td><button class="remove" data-remove="${esc(r.email)}">Remove</button></td></tr>`; }).join('')}
-    </tbody></table></div>`;
+    </tbody></table></div>
+    <p class="muted">“✉ Email trial summary” appears in the last week of each trial and opens a ready-to-send email in your email app. Fill in the monthly price before sending.</p>`;
   document.getElementById('add').onsubmit = async (e) => {
     e.preventDefault();
     const email = document.getElementById('t-email').value.trim().toLowerCase();
@@ -101,17 +257,19 @@ async function renderTradies() {
   });
 }
 
-async function renderSettings() {
+/* ================= Settings ================= */
+function renderSettings() {
+  ++tabSeq;
   const tab = document.getElementById('tab');
-  const { data } = await sb.from('settings').select('value').eq('key', 'commission_percent').single();
   tab.innerHTML = `<form class="form" id="set" style="max-width:420px;grid-template-columns:1fr">
-    <div><label for="s-pct">Connection fee (% of installation price)</label><input id="s-pct" type="number" min="0" max="100" step="0.5" value="${esc(data ? data.value : '')}" required></div>
-    <p class="muted" style="margin:0">Applies to jobs accepted from now on. Already-accepted jobs keep the % shown when they were accepted.</p>
+    <div><label for="s-trial">Tradie free trial length (days)</label><input id="s-trial" type="number" min="0" max="365" step="1" value="${esc(settings.trial_days || '30')}" required></div>
     <div><button class="btn">Save</button></div></form>`;
   document.getElementById('set').onsubmit = async (e) => {
     e.preventDefault();
-    const { error } = await sb.from('settings').update({ value: String(document.getElementById('s-pct').value) }).eq('key', 'commission_percent');
-    error ? alert(friendlyError(error)) : toast('Saved');
+    const value = String(document.getElementById('s-trial').value);
+    const { error } = await sb.from('settings').update({ value }).eq('key', 'trial_days');
+    if (error) return alert(friendlyError(error));
+    settings.trial_days = value; toast('Saved');
   };
 }
 

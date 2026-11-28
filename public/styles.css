@@ -261,3 +261,28 @@ table.parts td:first-child { font-weight: 700; color: var(--brand); white-space:
 table.admin { width: 100%; border-collapse: collapse; font-size: 14px; }
 table.admin th { text-align: left; background: var(--soft); padding: 8px; font-family: var(--font); font-size: 12px; text-transform: uppercase; }
 table.admin td { padding: 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+
+/* Packing lists (printed from the Office dashboard) */
+#print-area { display: none; }
+.packing { font-family: var(--font-body); color: #000; font-size: 14px; padding: 8mm; }
+.pk-head { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 3px solid #000; padding-bottom: 8px; }
+.pk-title { font-family: var(--font); font-weight: 700; font-size: 26px; letter-spacing: 1px; }
+.pk-ref { font-family: var(--font); font-weight: 700; font-size: 20px; }
+.pk-mode { font-family: var(--font); font-weight: 700; font-size: 20px; border: 3px solid #000; text-align: center; padding: 8px; margin: 14px 0; }
+.pk-info { width: 100%; border-collapse: collapse; margin-bottom: 14px; }
+.pk-info td { border: 1px solid #000; padding: 8px; vertical-align: top; width: 33%; }
+.pk-items { width: 100%; border-collapse: collapse; }
+.pk-items th { background: #eee; text-align: left; border: 1px solid #000; padding: 6px 8px; font-family: var(--font); }
+.pk-items td { border: 1px solid #000; padding: 8px; font-size: 15px; }
+.pk-qty { font-weight: 700; font-size: 18px !important; text-align: center; }
+.pk-box { font-size: 22px !important; text-align: center; }
+.pk-notes { border: 2px solid #000; padding: 8px; margin-top: 12px; }
+.pk-sign { width: 100%; border-collapse: collapse; margin-top: 24px; }
+.pk-sign td { border-top: 1px solid #000; padding: 26px 6px 4px; width: 25%; font-size: 12px; vertical-align: bottom; }
+@media print {
+  body > *:not(#print-area) { display: none !important; }
+  #print-area { display: block; }
+  .packing { page-break-after: always; break-after: page; }
+  .packing:last-child { page-break-after: auto; break-after: auto; }
+  @page { size: A4; margin: 8mm; }
+}

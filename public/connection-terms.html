@@ -27,7 +27,8 @@
     <li>Tradies are independent businesses and are not employees, contractors or agents of Big Hands.</li>
     <li>Tradies are responsible for holding all licences, registrations and insurance the work requires, for complying with all laws, codes and standards (including work health and safety), and for any approvals the work needs.</li>
     <li>Tradies must only use a customer’s contact details to discuss and carry out the job they accepted.</li>
-    <li><strong>Connection fee:</strong> when a tradie accepts a job and the job goes ahead, the tradie agrees to pay Big Hands a connection fee equal to <strong><span id="pct">the percentage shown when the job was accepted</span></strong> of the installation price agreed with the customer. Big Hands will invoice the tradie, and invoices are payable within 14 days. Tradies agree to tell us the agreed price and whether the job went ahead when asked.</li>
+    <li>Tradies agree to tell us, when asked, whether a job they accepted went ahead and the price agreed with the customer.</li>
+    <li><strong>Fees:</strong> access to the jobs board is currently offered as a free trial. Big Hands may later introduce a fee (such as a monthly subscription) to keep using the Service. We will tell you the fee and its terms before it applies, and you can choose whether to continue. No fee is payable for jobs accepted during the free trial.</li>
   </ul>
 
   <h3>5. Customers</h3>
@@ -50,8 +51,4 @@
   <h3>Contact</h3>
   <p>Big Hands Building Supply Australia Pty Ltd · 60-68 Hampstead Road, Auburn NSW 2144 · <a href="tel:1300242799">1300 242 799</a> · <a href="mailto:info@bighandsbuildingsupplies.com.au">info@bighandsbuildingsupplies.com.au</a></p>
 </div></section>
-<script>
-fetch('https://aynhkquiqziiyzpadqme.supabase.co/rest/v1/settings?key=eq.commission_percent&select=value', { headers: { apikey: 'sb_publishable__WDdYGSR175rQKCWMEkbsQ_20hH5azp' } })
-  .then((r) => r.json()).then((d) => { if (d && d[0]) document.getElementById('pct').textContent = d[0].value + '%'; }).catch(() => {});
-</script>
 </body></html>
