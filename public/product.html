@@ -12,6 +12,9 @@
   <div id="related-wrap" hidden><div class="section-title" style="margin-top:48px"><h2>Related products</h2></div><div class="grid" id="related"></div></div>
 </div></section>
 <script>
+// Products that have an installation guide.
+const GUIDES = { carport: '/installation-guides/carport' };
+
 getCatalog().then((cat) => {
   const p = cat.byHandle[qs('handle')];
   const root = document.getElementById('pdp');
@@ -43,6 +46,7 @@ getCatalog().then((cat) => {
         <div class="qty"><button type="button" id="minus">−</button><input id="qty" type="number" min="1" value="1" aria-label="Quantity"><button type="button" id="plus">+</button></div>
         <button class="btn" id="add">Add to cart</button>
       </div>
+      ${GUIDES[p.handle] ? `<p><a class="btn ghost" href="${GUIDES[p.handle]}">📘 View installation guide</a></p>` : ''}
       <div class="info-box">Need a large quantity, custom lengths or installation? Call <a href="tel:1300242799">1300 242 799</a> or <a href="/contact#quote">request a quote</a>. Pick up from our Auburn store or have it delivered.</div>
     </div>
   </div>`;

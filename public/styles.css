@@ -189,3 +189,52 @@ footer.site .copy { border-top: 1px solid #222; margin-top: 32px; padding-top: 1
   table.cart .hide-sm { display: none; }
   footer.site .cols { grid-template-columns: 1fr; }
 }
+
+/* Installation guides */
+.guide-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 24px; }
+.guide-card { border: 1px solid var(--line); border-radius: 6px; overflow: hidden; background: #fff; display: flex; flex-direction: column; text-decoration: none; color: var(--text); transition: box-shadow .2s; }
+.guide-card:hover { box-shadow: 0 6px 20px rgba(0,0,0,.08); }
+.guide-card img { width: 100%; aspect-ratio: 4/3; object-fit: cover; background: var(--soft); }
+.guide-card .body { padding: 16px; display: flex; flex-direction: column; gap: 6px; flex: 1; }
+.guide-card h3 { margin: 0; font-size: 18px; }
+.guide-card .tag { font-size: 12px; text-transform: uppercase; letter-spacing: .5px; color: var(--brand); font-weight: 700; font-family: var(--font); }
+.guide-card.soon { opacity: .6; pointer-events: none; }
+.guide-layout { display: grid; grid-template-columns: 240px 1fr; gap: 40px; align-items: start; }
+.guide-toc { position: sticky; top: 140px; border-left: 3px solid var(--line); padding-left: 16px; }
+.guide-toc h4 { margin: 0 0 10px; text-transform: uppercase; font-size: 13px; }
+.guide-toc a { display: block; color: var(--text); text-decoration: none; padding: 5px 0; font-size: 15px; }
+.guide-toc a:hover { color: var(--brand); }
+.guide-hero { display: grid; grid-template-columns: 1.1fr 1fr; gap: 32px; align-items: center; margin-bottom: 40px; }
+.guide-hero img { width: 100%; border-radius: 6px; }
+.guide-meta { display: flex; flex-wrap: wrap; gap: 10px; margin: 16px 0; }
+.guide-meta span { background: var(--soft); border-radius: 999px; padding: 4px 14px; font-size: 14px; }
+.guide-section { scroll-margin-top: 150px; margin-bottom: 44px; }
+.guide-section > h2 { font-size: 26px; margin: 0 0 14px; }
+.step { display: grid; grid-template-columns: 52px 1fr; gap: 18px; padding: 24px 0; border-top: 1px solid var(--line); scroll-margin-top: 150px; }
+.step-num { width: 52px; height: 52px; border-radius: 50%; background: var(--brand); color: #fff; font-family: var(--font); font-weight: 700; font-size: 22px; display: flex; align-items: center; justify-content: center; }
+.step h3 { margin: 10px 0 10px; font-size: 22px; }
+.step ol, .step ul { padding-left: 22px; }
+.step li { margin-bottom: 6px; }
+.figs { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 420px)); gap: 12px; margin: 16px 0; }
+.figs figure { margin: 0; }
+.figs img { width: 100%; border-radius: 4px; border: 1px solid var(--line); background: #fff; }
+.figs figcaption { font-size: 13px; color: var(--muted); margin-top: 4px; }
+.rule { background: #fff6dc; border-left: 4px solid #f2a900; padding: 14px 18px; border-radius: 4px; margin: 16px 0; }
+.rule strong:first-child { display: block; font-family: var(--font); margin-bottom: 4px; }
+.tip { background: #e8f4fa; border-left: 4px solid var(--brand); padding: 14px 18px; border-radius: 4px; margin: 16px 0; }
+.situations { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; }
+.situations div { border: 1px solid var(--line); border-radius: 6px; padding: 16px; }
+.situations h4 { margin: 0 0 6px; color: var(--brand); }
+table.parts { width: 100%; border-collapse: collapse; font-size: 15px; }
+table.parts th { text-align: left; background: var(--soft); font-family: var(--font); font-size: 13px; text-transform: uppercase; }
+table.parts th, table.parts td { border-bottom: 1px solid var(--line); padding: 8px 10px; }
+table.parts td:first-child { font-weight: 700; color: var(--brand); white-space: nowrap; }
+.table-scroll { overflow-x: auto; }
+@media (max-width: 900px) {
+  .guide-layout, .guide-hero { grid-template-columns: 1fr; }
+  .guide-toc { position: static; border-left: 0; padding: 0; display: none; }
+}
+@media (max-width: 520px) {
+  .step { grid-template-columns: 1fr; gap: 6px; }
+  .step-num { width: 40px; height: 40px; font-size: 18px; }
+}
