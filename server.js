@@ -9,7 +9,9 @@ function baseUrl(req) {
   const proto = (req.headers['x-forwarded-proto'] || req.protocol || 'http').split(',')[0];
   return `${proto}://${req.headers['x-forwarded-host'] || req.headers.host}`;
 }
-const stripe = process.env.STRIPE_SECRET_KEY ? require('stripe')(process.env.STRIPE_SECRET_KEY) : null;
+// Stripe secret key from the hosting environment (Vercel: Settings → Environment Variables).
+const STRIPE_KEY = process.env.STRIPE_SECRET_KEY || process.env.Stripe_Secret_Key;
+const stripe = STRIPE_KEY ? require('stripe')(STRIPE_KEY) : null;
 
 // Delivery options offered at Stripe Checkout (amounts in cents, AUD, GST inclusive).
 // TODO: confirm real delivery pricing with Big Hands.
