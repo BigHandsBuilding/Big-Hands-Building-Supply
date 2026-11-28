@@ -1,3 +1,110 @@
 {
-  "cleanUrls": true
+  "cleanUrls": true,
+  "redirects": [
+    {
+      "source": "/products/:handle",
+      "destination": "/product?handle=:handle",
+      "permanent": true
+    },
+    {
+      "source": "/collections/:collection/products/:handle",
+      "destination": "/product?handle=:handle",
+      "permanent": true
+    },
+    {
+      "source": "/collections/accessories",
+      "destination": "/shop?cat=accessories",
+      "permanent": true
+    },
+    {
+      "source": "/collections/structural-product",
+      "destination": "/shop?cat=structural-product",
+      "permanent": true
+    },
+    {
+      "source": "/collections/fencing",
+      "destination": "/shop?cat=fencing",
+      "permanent": true
+    },
+    {
+      "source": "/collections/outdoor-living",
+      "destination": "/shop?cat=outdoor-living",
+      "permanent": true
+    },
+    {
+      "source": "/collections/coolroom",
+      "destination": "/shop?cat=coolroom",
+      "permanent": true
+    },
+    {
+      "source": "/collections/insulated-wall-panel",
+      "destination": "/shop?cat=insulated-wall-panel",
+      "permanent": true
+    },
+    {
+      "source": "/collections/gutter-fascia",
+      "destination": "/shop?cat=gutter-fascia",
+      "permanent": true
+    },
+    {
+      "source": "/collections/roof",
+      "destination": "/shop?cat=roof",
+      "permanent": true
+    },
+    {
+      "source": "/collections/colorbond-roofing",
+      "destination": "/shop?cat=colorbond-roofing",
+      "permanent": true
+    },
+    {
+      "source": "/collections/polycarbonate",
+      "destination": "/shop?cat=polycarbonate",
+      "permanent": true
+    },
+    {
+      "source": "/collections/insulated-roof",
+      "destination": "/shop?cat=insulated-roof",
+      "permanent": true
+    },
+    {
+      "source": "/collections/:path*",
+      "destination": "/shop",
+      "permanent": true
+    },
+    {
+      "source": "/pages/about-us",
+      "destination": "/about",
+      "permanent": true
+    },
+    {
+      "source": "/pages/contact",
+      "destination": "/contact",
+      "permanent": true
+    },
+    {
+      "source": "/pages/installation-guides",
+      "destination": "/installation-guides",
+      "permanent": true
+    },
+    {
+      "source": "/pages/installers",
+      "destination": "/post-job",
+      "permanent": true
+    },
+    {
+      "source": "/pages/inspiration",
+      "destination": "/installation-guides",
+      "permanent": true
+    },
+    {
+      "source": "/search",
+      "destination": "/shop",
+      "permanent": true
+    },
+    {
+      "source": "/blogs/:path*",
+      "destination": "/",
+      "permanent": true
+    }
+  ]
 }

@@ -3,7 +3,7 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Contact – Big Hands Building Supply</title>
 <link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Karla:wght@400;600&family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="/styles.css"><script src="/app.js"></script>
+<link rel="stylesheet" href="/styles.css"><script src="/app.js"></script><script src="/vendor/supabase.js"></script><script src="/auth.js"></script>
 </head><body>
 <div class="page-head"><div class="wrap">
   <div class="crumbs"><a href="/">Home</a> / Contact</div>
@@ -21,7 +21,6 @@
   <div id="quote">
     <h2 style="margin-top:0">Get a Quote From Big Hands Building Supplies</h2>
     <p class="muted">Request a fast, no-obligation quote for your next job using the form below and one of our friendly team members will get in touch with you shortly.</p>
-    <!-- For now this opens the customer's email app. Swap for a form/email service when hosting is decided. -->
     <form class="form" id="f">
       <div><label for="name">Name</label><input id="name" name="name" required></div>
       <div><label for="phone">Phone Number</label><input id="phone" name="phone" type="tel" required></div>
@@ -30,18 +29,37 @@
       <div class="full"><label for="service">Service Type</label>
         <select id="service" name="service"><option value="">Select Service Type</option><option>Product Supply</option><option>Roof Installation</option><option>Roof Repair</option><option>Roof Maintenance</option><option>Other</option></select></div>
       <div class="full"><label for="message">Message</label><textarea id="message" name="message" rows="6" placeholder="Products, sizes, lengths and quantities…" required></textarea></div>
-      <div class="full"><button class="btn" type="submit">Request quote</button></div>
+      <input name="website" tabindex="-1" autocomplete="off" style="position:absolute;left:-9999px" aria-hidden="true">
+      <div class="full"><p id="f-msg" class="error"></p><button class="btn" type="submit" id="f-btn">Request quote</button></div>
     </form>
   </div>
 </div></section>
 <script>
 const prod = qs('product');
 if (prod) document.getElementById('message').value = `I'd like a quote for: ${prod}\nQuantity: `;
-document.getElementById('f').onsubmit = (e) => {
+// Enquiries are saved to the Office dashboard (Enquiries tab). If saving fails, fall back to the customer's email app.
+document.getElementById('f').onsubmit = async (e) => {
   e.preventDefault();
   const d = Object.fromEntries(new FormData(e.target));
-  const body = `Name: ${d.name}\nPhone: ${d.phone}\nEmail: ${d.email}\nSuburb: ${d.suburb}\nService: ${d.service}\n\n${d.message}`;
-  location.href = `mailto:${SITE.email}?subject=${encodeURIComponent('Quote request from ' + d.name)}&body=${encodeURIComponent(body)}`;
+  if (d.website) return; // spam trap
+  const btn = document.getElementById('f-btn'), msg = document.getElementById('f-msg');
+  btn.disabled = true; btn.textContent = 'Sending…'; msg.textContent = '';
+  const { error } = await sb.from('enquiries').insert({
+    kind: 'quote', name: d.name.trim(), email: d.email.trim(), phone: d.phone.trim() || null, suburb: d.suburb.trim() || null,
+    service: d.service || null, message: d.message.trim(), product: prod || null });
+  if (!error) {
+    document.getElementById('quote').innerHTML = `<h2 style="margin-top:0">Thanks, ${esc(d.name.split(' ')[0])} — we’ve got your request ✅</h2>
+      <p>One of our team will get back to you shortly, usually within one business day. If it’s urgent, call us on <a href="tel:1300242799">1300 242 799</a>.</p>
+      <p><a class="btn" href="/shop">Keep browsing</a></p>`;
+    return;
+  }
+  btn.disabled = false; btn.textContent = 'Request quote';
+  msg.innerHTML = `${esc(friendlyError(error))} <a href="#" id="f-mail">Send it by email instead</a> or call 1300 242 799.`;
+  document.getElementById('f-mail').onclick = (ev) => {
+    ev.preventDefault();
+    const body = `Name: ${d.name}\nPhone: ${d.phone}\nEmail: ${d.email}\nSuburb: ${d.suburb}\nService: ${d.service}\n\n${d.message}`;
+    location.href = `mailto:${SITE.email}?subject=${encodeURIComponent('Quote request from ' + d.name)}&body=${encodeURIComponent(body)}`;
+  };
 };
 </script>
 </body></html>

@@ -16,8 +16,8 @@
 Cart.clear();
 const sid = qs('session_id');
 if (sid) fetch('/api/order/' + encodeURIComponent(sid)).then((r) => r.ok && r.json()).then((o) => {
-  if (o && o.email) document.getElementById('msg').textContent =
-    `We've received your payment of ${money(o.total)}. A receipt has been sent to ${o.email}. Our team will be in touch to confirm your pick-up or delivery.`;
+  if (o && o.email) document.getElementById('msg').innerHTML =
+    `<span style="font-size:20px">Order number: <strong>${esc(o.reference)}</strong></span><br>We've received your payment of ${money(o.total)}. A receipt has been sent to ${esc(o.email)}. Our team will be in touch to confirm your pick-up or delivery — please quote your order number if you call.`;
 });
 </script>
 </body></html>

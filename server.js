@@ -262,7 +262,7 @@ app.get('/api/order/:sessionId', async (req, res) => {
   if (!stripe) return res.status(503).json({ error: 'Stripe not configured' });
   try {
     const s = await stripe.checkout.sessions.retrieve(req.params.sessionId);
-    res.json({ email: s.customer_details?.email, total: s.amount_total / 100, status: s.payment_status });
+    res.json({ reference: s.id.slice(-8).toUpperCase(), email: s.customer_details?.email, total: s.amount_total / 100, status: s.payment_status });
   } catch {
     res.status(404).json({ error: 'Order not found' });
   }

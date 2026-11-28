@@ -15,7 +15,7 @@
 <div id="print-area"></div>
 <script>
 const root = document.getElementById('root');
-let tabSeq = 0, settings = {};
+let tabSeq = 0, settings = {}, currentTab = 'orders';
 const fmtDate = (d) => new Date(d).toLocaleDateString('en-AU', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
 const todayISO = () => { const d = new Date(); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 10); };
 
@@ -26,24 +26,46 @@ async function start() {
   if (!me || me.role !== 'admin') { root.innerHTML = '<p>This page is for Big Hands office staff only. <a href="/account">Go to my account</a></p>'; return; }
   const { data } = await sb.from('settings').select('key, value');
   settings = Object.fromEntries((data || []).map((r) => [r.key, r.value]));
-  root.innerHTML = `<div class="tabs"><button data-tab="orders" class="active">Orders</button><button data-tab="jobs">Installer jobs</button><button data-tab="tradies">Tradies</button><button data-tab="settings">Settings</button></div><div id="tab"></div>`;
-  const tabs = { orders: renderOrders, jobs: renderJobs, tradies: renderTradies, settings: renderSettings };
+  root.innerHTML = `<div class="tabs"><button data-tab="orders" class="active">Orders</button><button data-tab="enquiries">Enquiries</button><button data-tab="jobs">Installer jobs</button><button data-tab="tradies">Tradies</button><button data-tab="settings">Settings</button></div><div id="tab"></div>`;
+  const tabs = { orders: renderOrders, enquiries: renderEnquiries, jobs: renderJobs, tradies: renderTradies, settings: renderSettings };
   root.querySelectorAll('[data-tab]').forEach((b) => b.onclick = () => {
     root.querySelectorAll('[data-tab]').forEach((x) => x.classList.toggle('active', x === b));
-    tabs[b.dataset.tab]();
+    currentTab = b.dataset.tab; tabs[b.dataset.tab]();
   });
   renderOrders();
+  updateBadges();
+  // Check for new orders and enquiries every minute (skipped while someone is typing or choosing).
+  setInterval(() => {
+    if (document.hidden || document.querySelector('#tab input:focus, #tab select:focus, #tab textarea:focus')) return;
+    if (currentTab === 'orders') renderOrders({ quiet: true });
+    if (currentTab === 'enquiries') renderEnquiries({ quiet: true });
+    updateBadges();
+  }, 60000);
 }
 
 /* ================= Orders ================= */
-let orders = [], statusById = {};
+let orders = [], statusById = {}, orderFilter = 'active', orderQuery = '';
 const STATUS = { new: 'New', packed: 'Packed', collected: 'Collected', delivered: 'Delivered', cancelled: 'Cancelled' };
 const st = (o) => (o.cancelled ? 'cancelled' : (statusById[o.id] && statusById[o.id].status) || 'new');
 const ddate = (o) => statusById[o.id] && statusById[o.id].delivery_date;
+const lastSeen = () => { try { return Number(localStorage.getItem('bh_orders_seen')) || 0; } catch { return 0; } };
+// Orders that arrived since this browser last opened the Orders tab stay highlighted for the whole visit.
+const seenAtOpen = lastSeen();
 
-async function renderOrders() {
+// Tab labels show how many orders and enquiries are waiting.
+async function updateBadges() {
+  const { count } = await sb.from('enquiries').select('id', { count: 'exact', head: true }).eq('status', 'new');
+  const enqBtn = root.querySelector('[data-tab=enquiries]');
+  if (enqBtn) enqBtn.textContent = count ? `Enquiries (${count})` : 'Enquiries';
+  const newOrders = orders.filter((o) => st(o) === 'new').length;
+  const ordBtn = root.querySelector('[data-tab=orders]');
+  if (ordBtn) ordBtn.textContent = newOrders ? `Orders (${newOrders})` : 'Orders';
+  document.title = (newOrders + (count || 0) ? `(${newOrders + (count || 0)}) ` : '') + 'Office – Big Hands Building Supply';
+}
+
+async function renderOrders({ quiet = false } = {}) {
   const tab = document.getElementById('tab'), seq = ++tabSeq;
-  tab.innerHTML = 'Loading orders…';
+  if (!quiet) tab.innerHTML = 'Loading orders…';
   try {
     const s = await Auth.session();
     const res = await fetch('/api/office/orders', { headers: { Authorization: 'Bearer ' + s.access_token } });
@@ -54,38 +76,48 @@ async function renderOrders() {
     const { data: rows, error } = ids.length ? await sb.from('order_status').select('*').in('order_id', ids) : { data: [] };
     if (error) throw error;
     statusById = Object.fromEntries(rows.map((r) => [r.order_id, r]));
-  } catch (e) { if (seq === tabSeq) tab.innerHTML = `<p class="error">${esc(friendlyError(e))}</p>`; return; }
+  } catch (e) { if (seq === tabSeq && !quiet) tab.innerHTML = `<p class="error">${esc(friendlyError(e))}</p>`; return; }
   if (seq !== tabSeq) return;
+  const seenBefore = seenAtOpen;
+  try { localStorage.setItem('bh_orders_seen', String(Math.max(lastSeen(), ...orders.map((o) => o.created), 0))); } catch {}
+  updateBadges();
   const today = todayISO();
   const todays = orders.filter((o) => o.fulfilment === 'delivery' && ddate(o) === today && !['delivered', 'cancelled'].includes(st(o)));
   const unscheduled = orders.filter((o) => o.fulfilment === 'delivery' && !ddate(o) && !['delivered', 'cancelled'].includes(st(o)));
+  const chip = (f, label) => `<a href="#" class="chip ${orderFilter === f ? 'active' : ''}" data-f="${f}">${label}</a>`;
   tab.innerHTML = `
     <div class="toolbar">
       <div class="chips" id="o-filter" style="margin:0">
-        <a href="#" class="chip active" data-f="active">To do</a><a href="#" class="chip" data-f="pickup">Pick-ups</a><a href="#" class="chip" data-f="delivery">Deliveries</a>
-        <a href="#" class="chip" data-f="today">Today’s deliveries (${todays.length})</a><a href="#" class="chip" data-f="done">Completed</a><a href="#" class="chip" data-f="all">All</a>
+        ${chip('active', 'To do')}${chip('pickup', 'Pick-ups')}${chip('delivery', 'Deliveries')}${chip('today', `Today’s deliveries (${todays.length})`)}${chip('done', 'Completed')}${chip('all', 'All')}
       </div>
       <button class="btn" id="print-today" ${todays.length ? '' : 'disabled'}>🖨 Print today’s deliveries (${todays.length})</button>
     </div>
+    <div class="toolbar"><input id="o-search" type="search" placeholder="Search name, phone, email or order number…" value="${esc(orderQuery)}" style="flex:1;max-width:460px"><span class="muted">Updates automatically every minute</span></div>
     ${unscheduled.length ? `<div class="alert">${unscheduled.length} delivery order${unscheduled.length === 1 ? '' : 's'} still need${unscheduled.length === 1 ? 's' : ''} a delivery date.</div>` : ''}
     <div class="table-scroll"><table class="admin"><thead><tr><th>Order</th><th>Customer</th><th>Items</th><th>Pick-up / delivery</th><th>Status</th><th></th></tr></thead><tbody id="o-rows"></tbody></table></div>
     <p class="muted">Shows the latest 50 online and 50 pay-in-person orders. Pay-in-person orders are marked paid in Stripe (Invoices → Mark as paid).</p>`;
-  let filter = 'active';
   const draw = () => {
+    const q = orderQuery.trim().toLowerCase(), qDigits = q.replace(/\D/g, '');
     const list = orders.filter((o) => {
+      if (q) {
+        const hay = [o.reference, o.customer.name, o.customer.email, o.address].join(' ').toLowerCase();
+        const phone = String(o.customer.phone || '').replace(/\D/g, '');
+        return hay.includes(q) || (qDigits.length >= 3 && phone.includes(qDigits));
+      }
       const s = st(o);
-      if (filter === 'active') return ['new', 'packed'].includes(s);
-      if (filter === 'pickup') return o.fulfilment === 'pickup' && ['new', 'packed'].includes(s);
-      if (filter === 'delivery') return o.fulfilment === 'delivery' && ['new', 'packed'].includes(s);
-      if (filter === 'today') return todays.includes(o);
-      if (filter === 'done') return ['collected', 'delivered', 'cancelled'].includes(s);
+      if (orderFilter === 'active') return ['new', 'packed'].includes(s);
+      if (orderFilter === 'pickup') return o.fulfilment === 'pickup' && ['new', 'packed'].includes(s);
+      if (orderFilter === 'delivery') return o.fulfilment === 'delivery' && ['new', 'packed'].includes(s);
+      if (orderFilter === 'today') return todays.includes(o);
+      if (orderFilter === 'done') return ['collected', 'delivered', 'cancelled'].includes(s);
       return true;
     });
     document.getElementById('o-rows').innerHTML = list.map((o) => {
       const s = st(o), count = o.items.reduce((n, i) => n + i.quantity, 0);
       const finalState = o.fulfilment === 'delivery' ? 'delivered' : 'collected';
-      return `<tr>
-        <td><strong>#${esc(o.reference)}</strong><br><span class="muted">${fmtDate(o.created * 1000)}</span><br>${money(o.total)}<br><span class="status ${o.paid ? 'paid' : 'unpaid'}">${esc(o.payment)}</span></td>
+      const isNew = seenBefore && o.created > seenBefore;
+      return `<tr${isNew ? ' style="background:#fff6dc"' : ''}>
+        <td><strong>#${esc(o.reference)}</strong>${isNew ? ' <span class="status due">New</span>' : ''}<br><span class="muted">${fmtDate(o.created * 1000)}</span><br>${money(o.total)}<br><span class="status ${o.paid ? 'paid' : 'unpaid'}">${esc(o.payment)}</span></td>
         <td>${esc(o.customer.name)}<br>${o.customer.phone ? `<a href="tel:${esc(o.customer.phone)}">${esc(o.customer.phone)}</a><br>` : ''}<span class="muted">${esc(o.customer.email || '')}</span></td>
         <td>${o.items.slice(0, 4).map((i) => `${i.quantity} × ${esc(i.description)}`).join('<br>')}${o.items.length > 4 ? `<br><span class="muted">+ ${o.items.length - 4} more</span>` : ''}<br><span class="muted">${count} item${count === 1 ? '' : 's'}</span>${o.notes ? `<br><em>“${esc(o.notes)}”</em>` : ''}</td>
         <td>${o.fulfilment === 'delivery'
@@ -94,16 +126,59 @@ async function renderOrders() {
         <td>${o.cancelled ? '<span class="status void">Cancelled</span>' : `<select data-status="${o.id}">${['new', 'packed', finalState, 'cancelled'].map((k) => `<option value="${k}" ${k === s ? 'selected' : ''}>${STATUS[k]}</option>`).join('')}</select>`}
           ${statusById[o.id] && statusById[o.id].printed_at ? `<br><span class="muted" style="font-size:12px">Printed ${new Date(statusById[o.id].printed_at).toLocaleDateString('en-AU')}</span>` : ''}</td>
         <td><button class="btn" style="padding:8px 12px;font-size:13px" data-print="${o.id}">🖨 Packing list</button></td></tr>`;
-    }).join('') || '<tr><td colspan="6">No orders here.</td></tr>';
-    document.querySelectorAll('[data-status]').forEach((el) => el.onchange = () => saveStatus(el.dataset.status, { status: el.value }).then(draw));
+    }).join('') || `<tr><td colspan="6">${q ? 'No orders match your search.' : 'No orders here.'}</td></tr>`;
+    document.querySelectorAll('[data-status]').forEach((el) => el.onchange = () => saveStatus(el.dataset.status, { status: el.value }).then(() => { draw(); updateBadges(); }));
     document.querySelectorAll('[data-date]').forEach((el) => el.onchange = () => saveStatus(el.dataset.date, { delivery_date: el.value || null }).then(() => renderOrders()));
     document.querySelectorAll('[data-print]').forEach((el) => el.onclick = () => printOrders([orders.find((o) => o.id === el.dataset.print)]));
   };
   document.querySelectorAll('#o-filter [data-f]').forEach((c) => c.onclick = (e) => {
-    e.preventDefault(); filter = c.dataset.f;
+    e.preventDefault(); orderFilter = c.dataset.f; orderQuery = ''; document.getElementById('o-search').value = '';
     document.querySelectorAll('#o-filter .chip').forEach((x) => x.classList.toggle('active', x === c)); draw();
   });
+  document.getElementById('o-search').oninput = (e) => { orderQuery = e.target.value; draw(); };
   document.getElementById('print-today').onclick = () => printOrders(todays);
+  draw();
+}
+
+/* ================= Enquiries ================= */
+const ENQ = { new: 'New', in_progress: 'In progress', quoted: 'Quoted', won: 'Won', closed: 'Closed' };
+let enqFilter = 'open';
+async function renderEnquiries({ quiet = false } = {}) {
+  const tab = document.getElementById('tab'), seq = ++tabSeq;
+  if (!quiet) tab.innerHTML = 'Loading…';
+  const { data: rows, error } = await sb.from('enquiries').select('*').order('created_at', { ascending: false }).limit(300);
+  if (seq !== tabSeq) return;
+  if (error) { if (!quiet) tab.innerHTML = `<p class="error">${esc(friendlyError(error))}</p>`; return; }
+  const chip = (f, label) => `<a href="#" class="chip ${enqFilter === f ? 'active' : ''}" data-f="${f}">${label}</a>`;
+  const open = rows.filter((r) => ['new', 'in_progress', 'quoted'].includes(r.status));
+  tab.innerHTML = `<div class="chips" id="e-filter">${chip('open', `Open (${open.length})`)}${chip('new', 'New')}${chip('done', 'Won / closed')}${chip('all', 'All')}</div><div id="e-list"></div>
+    <p class="muted">Quote requests from the Contact page land here. Reply by phone or email, then update the status so everyone can see where it’s up to.</p>`;
+  const draw = () => {
+    const list = rows.filter((r) => enqFilter === 'all' || (enqFilter === 'open' ? open.includes(r) : enqFilter === 'new' ? r.status === 'new' : ['won', 'closed'].includes(r.status)));
+    document.getElementById('e-list').innerHTML = list.map((r) => `
+      <div class="list-card"${r.status === 'new' ? ' style="border-left:4px solid #f2a900"' : ''}>
+        <h3>${esc(r.name)} <span class="status ${r.status === 'new' ? 'due' : r.status === 'won' ? 'paid' : r.status === 'closed' ? 'closed' : 'open'}">${ENQ[r.status]}</span></h3>
+        <div class="meta"><span>${fmtDate(r.created_at)} ${new Date(r.created_at).toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit' })}</span>
+          ${r.phone ? `<span>📞 <a href="tel:${esc(r.phone)}">${esc(r.phone)}</a></span>` : ''}<span>✉ <a href="mailto:${esc(r.email)}?subject=${encodeURIComponent('Your quote request – Big Hands Building Supplies')}">${esc(r.email)}</a></span>
+          ${r.suburb ? `<span>📍 ${esc(r.suburb)}</span>` : ''}${r.service ? `<span>🏷 ${esc(r.service)}</span>` : ''}</div>
+        <p style="white-space:pre-line;margin:0 0 10px">${esc(r.message)}</p>
+        <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end">
+          <label style="font-size:14px">Status<br><select data-enq="${r.id}">${Object.entries(ENQ).map(([k, v]) => `<option value="${k}" ${k === r.status ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+          <label style="font-size:14px;flex:1;min-width:220px">Staff note<br><input data-note="${r.id}" value="${esc(r.staff_note || '')}" placeholder="e.g. Quoted $1,240 by email 2 Dec – JT" style="width:100%"></label>
+        </div>
+      </div>`).join('') || '<p>Nothing here.</p>';
+    const save = async (id, changes) => {
+      const { error } = await sb.from('enquiries').update({ ...changes, updated_at: new Date().toISOString() }).eq('id', id);
+      if (error) return alert(friendlyError(error));
+      Object.assign(rows.find((r) => r.id === id), changes); toast('Saved'); updateBadges();
+    };
+    document.querySelectorAll('[data-enq]').forEach((el) => el.onchange = () => save(+el.dataset.enq, { status: el.value }).then(draw));
+    document.querySelectorAll('[data-note]').forEach((el) => el.onchange = () => save(+el.dataset.note, { staff_note: el.value.trim() || null }));
+  };
+  document.querySelectorAll('#e-filter [data-f]').forEach((c) => c.onclick = (e) => {
+    e.preventDefault(); enqFilter = c.dataset.f;
+    document.querySelectorAll('#e-filter .chip').forEach((x) => x.classList.toggle('active', x === c)); draw();
+  });
   draw();
 }
 
