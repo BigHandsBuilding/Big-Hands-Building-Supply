@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Order Placed – Big Hands Building Supply</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Karla:wght@400;600&family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/styles.css"><script src="/app.js"></script>
+</head><body>
+<section><div class="wrap" style="max-width:720px;text-align:center">
+  <h1>Thanks — your order is in! ✅</h1>
+  <p id="ref" style="font-size:20px"></p>
+  <p id="msg"></p>
+  <div class="info-box" style="text-align:left;margin:20px 0">
+    <strong>Paying in person</strong><br>
+    Pay by card or cash at 60-68 Hampstead Road, Auburn NSW 2144 (opposite Harvey Norman). Please bring your order number.<br>
+    Questions? Call <a href="tel:1300242799">1300 242 799</a> or email <a href="mailto:info@bighandsbuildingsupplies.com.au">info@bighandsbuildingsupplies.com.au</a>.
+  </div>
+  <a class="btn" href="/shop">Continue shopping</a>
+</div></section>
+<script>
+Cart.clear();
+const ref = qs('ref'), total = parseFloat(qs('total')), delivery = qs('f') === 'delivery';
+if (ref) document.getElementById('ref').innerHTML = `Order number: <strong>${esc(ref)}</strong>`;
+document.getElementById('msg').textContent = (isFinite(total) ? `Order total ${money(total)}${delivery ? ' plus delivery' : ''}. ` : '') +
+  (delivery ? 'We’ll call you shortly to confirm the delivery cost and time. You pay when your order is delivered.'
+            : 'We’ll call you when your order is ready to collect. You pay when you pick it up.');
+</script>
+</body></html>

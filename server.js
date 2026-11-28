@@ -31,37 +31,46 @@ app.use(express.static(path.join(__dirname, 'public'), { extensions: ['html'] })
 app.get('/api/catalog', (req, res) => res.json({ categories: catalog.categories, products: catalog.products }));
 app.get('/api/config', (req, res) => res.json({ stripeEnabled: !!stripe }));
 
-app.post('/api/checkout', async (req, res) => {
-  if (!stripe) return res.status(503).json({ error: 'Online payment is not configured yet.' });
-  const items = Array.isArray(req.body.items) ? req.body.items.slice(0, 100) : [];
-  const BASE_URL = baseUrl(req);
-  const line_items = [];
+// Check a cart sent from the browser against the catalogue. Prices always come from the server.
+function readCart(body) {
+  const items = Array.isArray(body && body.items) ? body.items.slice(0, 100) : [];
+  const lines = [];
   for (const item of items) {
     const found = variants.get(String(item.variantId));
     const quantity = Math.floor(Number(item.qty));
-    if (!found) return res.status(400).json({ error: 'An item in your cart is no longer available. Please remove it and try again.' });
+    if (!found) return { error: 'An item in your cart is no longer available. Please remove it and try again.' };
     const { product, variant } = found;
-    if (!variant.available) return res.status(400).json({ error: `${product.title} (${variant.title}) is sold out.` });
-    if (!(variant.price > 0)) return res.status(400).json({ error: `${product.title} is priced on request — please contact us for a quote.` });
-    if (!(quantity >= 1 && quantity <= 9999)) return res.status(400).json({ error: `Invalid quantity for ${product.title}.` });
+    if (!variant.available) return { error: `${product.title} (${variant.title}) is sold out.` };
+    if (!(variant.price > 0)) return { error: `${product.title} is priced on request — please contact us for a quote.` };
+    if (!(quantity >= 1 && quantity <= 9999)) return { error: `Invalid quantity for ${product.title}.` };
+    lines.push({ product, variant, quantity });
+  }
+  if (!lines.length) return { error: 'Your cart is empty.' };
+  return { lines };
+}
+
+app.post('/api/checkout', async (req, res) => {
+  if (!stripe) return res.status(503).json({ error: 'Online payment is not configured yet.' });
+  const cart = readCart(req.body);
+  if (cart.error) return res.status(400).json({ error: cart.error });
+  const BASE_URL = baseUrl(req);
+  const line_items = cart.lines.map(({ product, variant, quantity }) => {
     const image = product.images[0] && BASE_URL.startsWith('https://') ? [BASE_URL + (variant.image || product.images[0])] : undefined;
-    line_items.push({
+    return {
       quantity,
-      // Price always comes from the server catalogue, never from the browser.
       price_data: {
         currency: 'aud',
         unit_amount: Math.round(variant.price * 100),
         tax_behavior: 'inclusive',
         product_data: {
           name: product.title,
-          ...(variant.options.length ? { description: variant.title } : {}),
+          ...(variant.options.length && variant.title !== product.title ? { description: variant.title } : {}),
           ...(image ? { images: image } : {}),
           metadata: { handle: product.handle, variant_id: variant.id, sku: variant.sku },
         },
       },
-    });
-  }
-  if (!line_items.length) return res.status(400).json({ error: 'Your cart is empty.' });
+    };
+  });
 
   try {
     const session = await stripe.checkout.sessions.create({
@@ -85,6 +94,55 @@ app.post('/api/checkout', async (req, res) => {
   } catch (err) {
     console.error('Stripe checkout error:', err.message);
     res.status(500).json({ error: 'Could not start checkout. Please try again or call 1300 242 799.' });
+  }
+});
+
+// "Pay in person" orders: recorded in Stripe as an unpaid invoice for staff to mark paid at the counter.
+// Needs the Stripe key to have Customers: Write and Invoices: Write permissions.
+const clean = (v, max = 200) => String(v ?? '').replace(/[\u0000-\u001f]+/g, ' ').trim().slice(0, max);
+app.post('/api/order-in-person', async (req, res) => {
+  if (!stripe) return res.status(503).json({ error: 'Ordering is not available right now. Please call 1300 242 799.' });
+  const b = req.body || {};
+  if (b.website) return res.status(400).json({ error: 'Could not place order.' }); // spam trap field
+  const cart = readCart(b);
+  if (cart.error) return res.status(400).json({ error: cart.error });
+  const name = clean(b.name, 100), email = clean(b.email, 200), phone = clean(b.phone, 40);
+  const fulfilment = b.fulfilment === 'delivery' ? 'delivery' : 'pickup';
+  const address = clean(b.address, 300), notes = clean(b.notes, 450);
+  if (!name || !phone || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return res.status(400).json({ error: 'Please enter your name, phone number and a valid email.' });
+  if (fulfilment === 'delivery' && !address) return res.status(400).json({ error: 'Please enter a delivery address.' });
+
+  const howLabel = fulfilment === 'delivery' ? `Delivery to: ${address} (delivery cost to be confirmed by phone)` : 'Pick up – 60-68 Hampstead Road, Auburn NSW';
+  try {
+    const customer = await stripe.customers.create({ name, email, phone, metadata: { source: 'website' } });
+    const invoice = await stripe.invoices.create({
+      customer: customer.id,
+      currency: 'aud',
+      collection_method: 'send_invoice',
+      days_until_due: 7,
+      auto_advance: false, // don't email or chase the customer automatically
+      pending_invoice_items_behavior: 'exclude',
+      description: `Website order – PAY IN PERSON. ${howLabel}`,
+      custom_fields: [{ name: 'Payment', value: 'Pay in person' }, { name: 'Fulfilment', value: fulfilment === 'delivery' ? 'Delivery' : 'Pick up' }],
+      footer: notes ? `Customer notes: ${notes}` : undefined,
+      metadata: { source: 'website', payment: 'in_person', fulfilment, phone, address: address.slice(0, 450), notes },
+    });
+    for (const { product, variant, quantity } of cart.lines) {
+      await stripe.invoiceItems.create({
+        customer: customer.id,
+        invoice: invoice.id,
+        currency: 'aud',
+        description: variant.options.length && variant.title !== product.title ? `${product.title} – ${variant.title}` : product.title,
+        unit_amount_decimal: String(Math.round(variant.price * 100)),
+        quantity,
+        metadata: { handle: product.handle, variant_id: variant.id, sku: variant.sku },
+      });
+    }
+    const final = await stripe.invoices.finalizeInvoice(invoice.id, { auto_advance: false });
+    res.json({ reference: final.number, total: final.total / 100, fulfilment });
+  } catch (err) {
+    console.error('In-person order error:', err.type, err.code, err.message);
+    res.status(500).json({ error: 'Sorry, we could not place your order. Please call 1300 242 799.' });
   }
 });
 

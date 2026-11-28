@@ -4,7 +4,7 @@ A replica of bighandsbuildingsupplies.com.au (currently on Shopify) as a standal
 
 ## Run locally
     npm install
-    STRIPE_SECRET_KEY=sk_test_... BASE_URL=http://localhost:3000 node server.js
+    STRIPE_SECRET_KEY=sk_test_...   # on Vercel: Settings → Environment Variables BASE_URL=http://localhost:3000 node server.js
 
 Open http://localhost:3000. Without `STRIPE_SECRET_KEY` the site works but the checkout button is disabled.
 
@@ -20,6 +20,12 @@ Re-import everything from the live Shopify store (prices, stock, new products, p
     python3 scripts/import_shopify.py
 
 Category list/order lives at the top of that script.
+
+## Pay in person
+Customers can choose "Order now, pay in person" in the cart. The order is created in Stripe as an
+unpaid invoice (Stripe Dashboard → Invoices) with the customer's name, phone, email, pick-up/delivery
+choice and notes. When they pay at the counter, open the invoice and click **Mark as paid** (paid outside Stripe).
+The Stripe key needs **Customers: Write** and **Invoices: Write** for this.
 
 ## Checkout rules
 - Prices are always taken from `data/catalog.json` on the server; the browser can't change what is charged.
