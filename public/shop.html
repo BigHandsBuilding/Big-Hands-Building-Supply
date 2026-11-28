@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shop – Big Hands Building Supply</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Karla:wght@400;600&family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/styles.css"><script src="/app.js"></script>
+</head><body>
+<div class="page-head"><div class="wrap">
+  <div class="crumbs"><a href="/">Home</a> / <span id="crumb">Shop</span></div>
+  <h1 id="title">All Products</h1>
+  <p class="muted" id="subtitle" style="margin:0"></p>
+</div></div>
+<section><div class="wrap shop">
+  <aside class="sidebar"><h4>Product categories</h4><div id="side"></div></aside>
+  <div>
+    <div class="chips" id="chips"></div>
+    <div class="toolbar">
+      <span class="muted" id="count"></span>
+      <select id="sort">
+        <option value="">Sort: Featured</option>
+        <option value="az">Name: A–Z</option>
+        <option value="asc">Price: low to high</option>
+        <option value="desc">Price: high to low</option>
+      </select>
+    </div>
+    <div class="grid" id="list"></div>
+    <p id="empty" hidden>No products found. Try a different search or <a href="/contact#quote">ask us for a quote</a>.</p>
+  </div>
+</div></section>
+<script>
+getCatalog().then((cat) => {
+  const handle = qs('cat') || '';
+  const q = (qs('q') || '').trim().toLowerCase();
+  const parent = cat.categories.find((c) => c.handle === handle || c.children.some((ch) => ch.handle === handle));
+  const title = q ? `Search: “${qs('q')}”` : categoryTitle(cat, handle);
+  document.title = `${title} – Big Hands Building Supply`;
+  document.getElementById('title').textContent = title;
+  document.getElementById('crumb').textContent = title;
+  const top = cat.categories.find((c) => c.handle === handle);
+  if (top) document.getElementById('subtitle').textContent = top.description;
+
+  document.getElementById('side').innerHTML = `<a href="/shop" class="${!handle ? 'active' : ''}">All Products</a>` +
+    cat.categories.map((c) => `<a href="/shop?cat=${c.handle}" class="${c.handle === handle ? 'active' : ''}">${esc(c.title)}</a>` +
+      c.children.map((ch) => `<a class="sub ${ch.handle === handle ? 'active' : ''}" href="/shop?cat=${ch.handle}">${esc(ch.title)}</a>`).join('')).join('');
+  if (parent && parent.children.length)
+    document.getElementById('chips').innerHTML = [{ handle: parent.handle, title: 'All ' + parent.title }, ...parent.children]
+      .map((c) => `<a class="chip ${c.handle === handle ? 'active' : ''}" href="/shop?cat=${c.handle}">${esc(c.title)}</a>`).join('');
+
+  const base = cat.products.filter((p) => (!handle || p.categories.includes(handle)) &&
+    (!q || (p.title + ' ' + p.summary + ' ' + p.variants.map((v) => v.title).join(' ')).toLowerCase().includes(q)));
+  const sortEl = document.getElementById('sort');
+  function render() {
+    let list = [...base];
+    const pmin = (p) => priceInfo(p).min ?? Infinity;
+    if (sortEl.value === 'az') list.sort((a, b) => a.title.localeCompare(b.title));
+    if (sortEl.value === 'asc') list.sort((a, b) => pmin(a) - pmin(b));
+    if (sortEl.value === 'desc') list.sort((a, b) => (pmin(b) === Infinity ? -1 : pmin(b)) - (pmin(a) === Infinity ? -1 : pmin(a)));
+    document.getElementById('list').innerHTML = list.map(productCard).join('');
+    document.getElementById('count').textContent = `${list.length} product${list.length === 1 ? '' : 's'}`;
+    document.getElementById('empty').hidden = list.length > 0;
+  }
+  sortEl.addEventListener('change', render);
+  render();
+});
+</script>
+</body></html>

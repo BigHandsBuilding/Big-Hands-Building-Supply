@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Your Cart – Big Hands Building Supply</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Karla:wght@400;600&family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/styles.css"><script src="/app.js"></script>
+</head><body>
+<div class="page-head"><div class="wrap"><div class="crumbs"><a href="/">Home</a> / Cart</div><h1>Your cart</h1></div></div>
+<section><div class="wrap" id="cart">Loading…</div></section>
+<script>
+let stripeEnabled = false;
+fetch('/api/config').then((r) => r.json()).then((c) => { stripeEnabled = c.stripeEnabled; render(); });
+
+async function render() {
+  const cat = await getCatalog();
+  // Drop anything no longer in the catalogue (e.g. after a product update).
+  const rows = Cart.get().map((i) => ({ ...i, ...cat.variants[i.variantId] })).filter((r) => r.product);
+  if (rows.length !== Cart.get().length) Cart.save(rows.map(({ variantId, qty }) => ({ variantId, qty })));
+  const el = document.getElementById('cart');
+  if (!rows.length) { el.innerHTML = '<p>Your cart is empty.</p><a class="btn" href="/shop">Continue shopping</a>'; return; }
+  const problems = rows.filter((r) => !r.variant.available || !(r.variant.price > 0));
+  const total = rows.reduce((s, r) => s + r.variant.price * r.qty, 0);
+  el.innerHTML = `<div class="cart-layout"><div>
+    <table class="cart">
+      <tr><th class="hide-sm"></th><th>Product</th><th class="hide-sm">Price</th><th>Qty</th><th>Total</th><th></th></tr>
+      ${rows.map((r) => `<tr>
+        <td class="hide-sm"><img src="${esc(r.variant.image || r.product.images[0] || '/img/logo.png')}" alt=""></td>
+        <td><a href="/product?handle=${encodeURIComponent(r.product.handle)}">${esc(r.product.title)}</a>
+          ${r.variant.options.length ? `<div class="muted">${esc(r.variant.title)}</div>` : ''}
+          ${!r.variant.available ? '<div class="error">Sold out – please remove</div>' : ''}</td>
+        <td class="hide-sm">${money(r.variant.price)}</td>
+        <td><input type="number" min="1" value="${r.qty}" data-v="${esc(r.variantId)}" class="q" aria-label="Quantity"></td>
+        <td><strong>${money(r.variant.price * r.qty)}</strong></td>
+        <td><button class="remove" data-v="${esc(r.variantId)}">✕ Remove</button></td>
+      </tr>`).join('')}
+    </table>
+    <p><a href="/shop">← Continue shopping</a></p>
+  </div>
+  <div class="summary">
+    <div class="row"><span>Subtotal</span><span>${money(total)}</span></div>
+    <div class="row muted"><span>Pick-up / delivery</span><span>Chosen at checkout</span></div>
+    <div class="row total"><span>Total</span><span>${money(total)}</span></div>
+    <p class="muted" style="margin:4px 0 16px">Includes GST of ${money(total / 11)}</p>
+    ${stripeEnabled ? '' : '<div class="alert">Online payment isn’t switched on yet. Call 1300 242 799 to order.</div>'}
+    <p id="err" class="error"></p>
+    <button class="btn block" id="checkout" ${stripeEnabled && !problems.length ? '' : 'disabled'}>Secure checkout →</button>
+    <p class="muted" style="text-align:center;margin:10px 0 0">🔒 Card, Apple Pay &amp; Google Pay via Stripe</p>
+  </div></div>`;
+  el.querySelectorAll('.q').forEach((i) => i.onchange = () => { Cart.set(i.dataset.v, Math.max(1, parseInt(i.value) || 1)); render(); });
+  el.querySelectorAll('.remove').forEach((b) => b.onclick = () => { Cart.remove(b.dataset.v); render(); });
+  document.getElementById('checkout').onclick = checkout;
+}
+
+async function checkout() {
+  const btn = document.getElementById('checkout');
+  btn.disabled = true; btn.textContent = 'Redirecting to payment…';
+  try {
+    const res = await fetch('/api/checkout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ items: Cart.get() }) });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Checkout failed');
+    location.href = data.url;
+  } catch (e) {
+    document.getElementById('err').textContent = e.message;
+    btn.disabled = false; btn.textContent = 'Secure checkout →';
+  }
+}
+</script>
+</body></html>

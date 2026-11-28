@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Contact – Big Hands Building Supply</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Karla:wght@400;600&family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/styles.css"><script src="/app.js"></script>
+</head><body>
+<div class="page-head"><div class="wrap">
+  <div class="crumbs"><a href="/">Home</a> / Contact</div>
+  <h1>Contact Us</h1>
+  <p class="muted" style="margin:0">Have a question or need a quote? Call, email, or drop by our Auburn showroom — we’re here to help. Our team is ready to guide you.</p>
+</div></div>
+<section><div class="wrap two-col">
+  <div class="contact-card">
+    <h2 style="margin-top:0">Contact Information</h2>
+    <p><strong>The Office</strong><br>60-68 Hampstead Road, Auburn, NSW 2144<br><span class="muted">Opposite the Harvey Norman flagship store</span></p>
+    <p><strong>Phone</strong><br><a href="tel:1300242799">1300 242 799</a></p>
+    <p><strong>Email</strong><br><a href="mailto:info@bighandsbuildingsupplies.com.au">info@bighandsbuildingsupplies.com.au</a></p>
+    <iframe class="map" loading="lazy" title="Map" src="https://www.google.com/maps?q=60-68+Hampstead+Road,+Auburn+NSW+2144&output=embed"></iframe>
+  </div>
+  <div id="quote">
+    <h2 style="margin-top:0">Get a Quote From Big Hands Building Supplies</h2>
+    <p class="muted">Request a fast, no-obligation quote for your next job using the form below and one of our friendly team members will get in touch with you shortly.</p>
+    <!-- For now this opens the customer's email app. Swap for a form/email service when hosting is decided. -->
+    <form class="form" id="f">
+      <div><label for="name">Name</label><input id="name" name="name" required></div>
+      <div><label for="phone">Phone Number</label><input id="phone" name="phone" type="tel" required></div>
+      <div><label for="email">Email Address</label><input id="email" name="email" type="email" required></div>
+      <div><label for="suburb">Suburb</label><input id="suburb" name="suburb"></div>
+      <div class="full"><label for="service">Service Type</label>
+        <select id="service" name="service"><option value="">Select Service Type</option><option>Product Supply</option><option>Roof Installation</option><option>Roof Repair</option><option>Roof Maintenance</option><option>Other</option></select></div>
+      <div class="full"><label for="message">Message</label><textarea id="message" name="message" rows="6" placeholder="Products, sizes, lengths and quantities…" required></textarea></div>
+      <div class="full"><button class="btn" type="submit">Request quote</button></div>
+    </form>
+  </div>
+</div></section>
+<script>
+const prod = qs('product');
+if (prod) document.getElementById('message').value = `I'd like a quote for: ${prod}\nQuantity: `;
+document.getElementById('f').onsubmit = (e) => {
+  e.preventDefault();
+  const d = Object.fromEntries(new FormData(e.target));
+  const body = `Name: ${d.name}\nPhone: ${d.phone}\nEmail: ${d.email}\nSuburb: ${d.suburb}\nService: ${d.service}\n\n${d.message}`;
+  location.href = `mailto:${SITE.email}?subject=${encodeURIComponent('Quote request from ' + d.name)}&body=${encodeURIComponent(body)}`;
+};
+</script>
+</body></html>

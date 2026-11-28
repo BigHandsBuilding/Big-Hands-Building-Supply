@@ -1,0 +1,19 @@
+{
+  "name": "bighands-site",
+  "version": "1.0.0",
+  "description": "",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "import-products": "python3 scripts/import_shopify.py"
+  },
+  "license": "ISC",
+  "dependencies": {
+    "express": "^5.3.0",
+    "stripe": "^23.2.0"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "private": true
+}

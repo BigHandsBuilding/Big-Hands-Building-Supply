@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Order Confirmed – Big Hands Building Supply</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Karla:wght@400;600&family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/styles.css"><script src="/app.js"></script>
+</head><body>
+<section><div class="wrap" style="max-width:720px;text-align:center">
+  <h1>Thanks for your order! ✅</h1>
+  <p id="msg">Your payment was received. Our team will be in touch to confirm your pick-up or delivery.</p>
+  <p>Questions? Call <a href="tel:1300242799">1300 242 799</a> or email <a href="mailto:info@bighandsbuildingsupplies.com.au">info@bighandsbuildingsupplies.com.au</a>.</p>
+  <a class="btn" href="/shop">Continue shopping</a>
+</div></section>
+<script>
+Cart.clear();
+const sid = qs('session_id');
+if (sid) fetch('/api/order/' + encodeURIComponent(sid)).then((r) => r.ok && r.json()).then((o) => {
+  if (o && o.email) document.getElementById('msg').textContent =
+    `We've received your payment of ${money(o.total)}. A receipt has been sent to ${o.email}. Our team will be in touch to confirm your pick-up or delivery.`;
+});
+</script>
+</body></html>

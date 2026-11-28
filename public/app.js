@@ -1,0 +1,131 @@
+// Shared layout, catalogue loading and cart logic used by every page.
+const SITE = {
+  name: 'Big Hands Building Supplies',
+  phone: '1300 242 799',
+  email: 'info@bighandsbuildingsupplies.com.au',
+  address: '60-68 Hampstead Road, Auburn, NSW 2144',
+  addressNote: 'Opposite the Harvey Norman flagship store',
+  notice: 'We will be closed from 25 December 2026 and will reopen on 11 January 2027.', // set to '' to hide
+};
+
+const money = (n) => n.toLocaleString('en-AU', { style: 'currency', currency: 'AUD' });
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const qs = (k) => new URLSearchParams(location.search).get(k);
+
+/* ---------- Catalogue ---------- */
+let _catalog;
+async function getCatalog() {
+  if (!_catalog) {
+    _catalog = await fetch('/api/catalog').then((r) => r.json());
+    _catalog.byHandle = Object.fromEntries(_catalog.products.map((p) => [p.handle, p]));
+    _catalog.variants = {};
+    for (const p of _catalog.products) for (const v of p.variants) _catalog.variants[v.id] = { product: p, variant: v };
+  }
+  return _catalog;
+}
+function categoryTitle(cat, handle) {
+  for (const c of cat.categories) {
+    if (c.handle === handle) return c.title;
+    const ch = c.children.find((x) => x.handle === handle);
+    if (ch) return ch.title;
+  }
+  return 'All Products';
+}
+function priceInfo(p) {
+  const priced = p.variants.filter((v) => v.price > 0);
+  if (!priced.length) return { onRequest: true };
+  const prices = priced.map((v) => v.price);
+  const min = Math.min(...prices), max = Math.max(...prices);
+  return { min, max, from: min !== max };
+}
+const inStock = (p) => p.variants.some((v) => v.available);
+function priceHtml(p) {
+  const i = priceInfo(p);
+  if (i.onRequest) return '<span class="price" style="font-size:16px">Price on request</span>';
+  return `<span class="price">${i.from ? '<small>From </small>' : ''}${money(i.min)}</span>`;
+}
+function productCard(p) {
+  const url = `/product?handle=${encodeURIComponent(p.handle)}`;
+  const single = p.variants.length === 1 && p.variants[0].price > 0 && p.variants[0].available;
+  const btn = single
+    ? `<button class="btn" onclick="Cart.add('${esc(p.variants[0].id)}')">Add to cart</button>`
+    : `<a class="btn ghost" href="${url}">${priceInfo(p).onRequest ? 'Request a quote' : 'Select options'}</a>`;
+  return `<div class="card">
+    <a class="thumb" href="${url}"><img src="${esc(p.images[0] || '/img/logo.png')}" alt="${esc(p.title)}" loading="lazy"></a>
+    <div class="body">
+      <h3><a href="${url}">${esc(p.title)}</a></h3>
+      <div>${priceHtml(p)}</div>
+      <span class="stock ${inStock(p) ? '' : 'out'}">${inStock(p) ? 'In Stock' : 'Sold Out'}</span>
+      ${btn}
+    </div>
+  </div>`;
+}
+
+/* ---------- Cart (stored in the browser) ---------- */
+const Cart = {
+  get() { try { return JSON.parse(localStorage.getItem('bh_cart_v2')) || []; } catch { return []; } },
+  save(items) { try { localStorage.setItem('bh_cart_v2', JSON.stringify(items)); } catch {} renderCartCount(); },
+  add(variantId, qty = 1) {
+    const items = Cart.get();
+    const row = items.find((i) => i.variantId === variantId);
+    row ? (row.qty += qty) : items.push({ variantId, qty });
+    Cart.save(items);
+    toast('Added to cart <a href="/cart">View cart →</a>');
+  },
+  set(variantId, qty) { Cart.save(Cart.get().map((i) => (i.variantId === variantId ? { ...i, qty } : i)).filter((i) => i.qty > 0)); },
+  remove(variantId) { Cart.save(Cart.get().filter((i) => i.variantId !== variantId)); },
+  clear() { Cart.save([]); },
+  count() { return Cart.get().reduce((n, i) => n + i.qty, 0); },
+};
+function renderCartCount() {
+  const el = document.getElementById('cart-count');
+  if (el) el.textContent = Cart.count();
+}
+function toast(html) {
+  let t = document.querySelector('.toast');
+  if (!t) { t = document.createElement('div'); t.className = 'toast'; document.body.appendChild(t); }
+  t.innerHTML = html; t.classList.add('show');
+  clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), 2500);
+}
+
+/* ---------- Header / footer ---------- */
+async function renderChrome() {
+  const header = `
+    ${SITE.notice ? `<div class="notice-bar">${esc(SITE.notice)}</div>` : ''}
+    <header class="site">
+      <div class="wrap row">
+        <button class="menu-toggle" aria-label="Menu" onclick="document.querySelector('nav.main').classList.toggle('open')">☰</button>
+        <a class="logo" href="/"><img src="/img/logo.png" alt="Big Hands Building Supply"></a>
+        <form class="search" action="/shop"><input name="q" type="search" placeholder="Search products…" value="${esc(qs('q') || '')}"><button>Search</button></form>
+        <div class="head-actions">
+          <a class="phone" href="tel:${SITE.phone.replace(/\s/g, '')}"><small>Call us</small>${SITE.phone}</a>
+          <a class="cart-link" href="/cart">🛒 Cart<span class="badge" id="cart-count">0</span></a>
+        </div>
+      </div>
+      <nav class="main"><div class="wrap">
+        <a href="/">Home</a>
+        <div class="dd" tabindex="0"><span>Our Products ▾</span><div class="dd-menu" id="nav-cats"><a href="/shop">All Products</a></div></div>
+        <a href="/about">About Us</a>
+        <a href="/contact">Contact Us</a>
+        <a href="/contact#quote">Get a Quote</a>
+      </div></nav>
+    </header>`;
+  const footer = `
+    <footer class="site"><div class="wrap">
+      <div class="cols">
+        <div><img src="/img/logo.png" alt="" style="height:70px;background:#fff;border-radius:4px;padding:4px"><p>${esc(SITE.addressNote.replace('Opposite', 'We are conveniently located in Auburn, just opposite'))}.</p></div>
+        <div><h4>Quick Links</h4><a href="/">Home</a><a href="/about">About Us</a><a href="/shop">Shop</a><a href="/contact">Contact Us</a><a href="/contact#quote">Get a Quote</a></div>
+        <div><h4>Products</h4><div id="foot-cats"></div></div>
+        <div><h4>Contact Info</h4><p>📍 ${esc(SITE.address)}</p><a href="mailto:${SITE.email}">✉ ${SITE.email}</a><a href="tel:${SITE.phone.replace(/\s/g, '')}">📞 ${SITE.phone}</a></div>
+      </div>
+      <div class="copy"><span>© ${new Date().getFullYear()} ${SITE.name}. All prices in AUD and include GST.</span><span>Secure payments by Stripe</span></div>
+    </div></footer>`;
+  document.body.insertAdjacentHTML('afterbegin', header);
+  document.body.insertAdjacentHTML('beforeend', footer);
+  renderCartCount();
+  const cat = await getCatalog();
+  document.getElementById('nav-cats').insertAdjacentHTML('beforeend', cat.categories.map((c) =>
+    `<a href="/shop?cat=${c.handle}">${esc(c.title)}</a>` + c.children.map((ch) => `<a class="sub" href="/shop?cat=${ch.handle}">${esc(ch.title)}</a>`).join('')).join(''));
+  document.getElementById('foot-cats').innerHTML = cat.categories.map((c) => `<a href="/shop?cat=${c.handle}">${esc(c.title)}</a>`).join('');
+}
+document.addEventListener('DOMContentLoaded', renderChrome);

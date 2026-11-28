@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Construction Materials | EPS Insulated Panels &amp; Roofing NSW – Big Hands Building Supply</title>
+<meta name="description" content="Quality building materials and reliable local service. Roofing, polycarbonate, insulated EPS & PIR panels, aluminium, decking, carports and more — delivered across South West Sydney.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Karla:wght@400;600&family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/styles.css"><script src="/app.js"></script>
+</head><body>
+<div class="hero" style="background-image:url('/img/products/carport-0.jpg')"><div class="wrap">
+  <p class="lead">Quality Building Materials. Reliable Local Service.</p>
+  <h1>Built for Builders.<br>Trusted by Tradies.</h1>
+  <p>From composite decking and aluminium to roofing and carport everything you need, delivered fast across South West Sydney.</p>
+  <p><a class="btn" href="/shop">Shop now</a> <a class="btn light" href="/contact#quote">Get a quote</a></p>
+</div></div>
+
+<section class="trust" style="padding:28px 0"><div class="wrap">
+  <div><strong>15+ years</strong>of market expertise</div>
+  <div><strong>100% Australian</strong>owned operations</div>
+  <div><strong>Wide range</strong>of quality product offerings</div>
+</div></section>
+
+<section><div class="wrap">
+  <div class="section-title"><h2>Shop by categories</h2></div>
+  <div class="cats" id="cats"></div>
+</div></section>
+
+<section class="soft"><div class="wrap">
+  <div class="band">
+    <img class="band-img" src="/img/products/wpc-decking-0.jpg" alt="Composite decking" loading="lazy">
+    <div>
+      <h2>Upgrade the Outdoors. Define Your Space.</h2>
+      <h3>Decking, fencing, and outdoor living essentials for stunning spaces.</h3>
+      <p>Create functional and beautiful outdoor areas with our wide range of timber decking, privacy screens, and durable fencing. Built for long-lasting performance and low maintenance.</p>
+      <a class="btn" href="/shop?cat=outdoor-living">Browse Outdoor, Decking &amp; Fencing</a>
+    </div>
+  </div>
+  <div class="band flip">
+    <img class="band-img" src="/img/products/insulated-eps-wall-panel-0.jpg" alt="Insulated panels" loading="lazy">
+    <div>
+      <h2>Cool, Clean, and Built Tough.</h2>
+      <h3>Specialty panels and structural products engineered for performance.</h3>
+      <p>Whether you're building a cool room or need reliable structural solutions, we’ve got insulated panels, support frames, and steel supplies that meet strict building codes — and tight timelines.</p>
+      <a class="btn" href="/shop?cat=coolroom">Shop Cool Room &amp; Structural Products</a>
+    </div>
+  </div>
+  <div class="band">
+    <img class="band-img" src="/img/products/colorbond-corruagte-0.jpg" alt="Colorbond roofing" loading="lazy">
+    <div>
+      <h2>Strong Tops. Solid Walls. Built to Last.</h2>
+      <h3>Premium roofing sheets and wall cladding for every kind of build.</h3>
+      <p>From COLORBOND® roofing to insulated wall panels, we supply durable, weather-resistant materials to handle the harsh Aussie conditions — perfect for residential and commercial projects alike.</p>
+      <a class="btn" href="/shop?cat=roof">Explore Roofing &amp; Wall Products</a>
+    </div>
+  </div>
+</div></section>
+
+<section><div class="wrap">
+  <div class="section-title"><h2>Featured products</h2></div>
+  <div class="grid" id="featured"></div>
+  <p style="text-align:center;margin-top:28px"><a class="btn ghost" href="/shop">View all products</a></p>
+</div></section>
+
+<section class="cta"><div class="wrap">
+  <h2>We Can Help!</h2>
+  <p>A tradie or looking to DIY? Talk to our team about your next project.</p>
+  <a class="btn" href="tel:1300242799">Call: 1300 242 799</a> <a class="btn light" href="/contact#quote">Request a quote</a>
+</div></section>
+
+<script>
+// Photo shown on each category tile (falls back to the first product's photo).
+const TILE_IMAGES = {
+  'accessories': '/img/products/aluminium-bracket-0.jpg',
+  'structural-product': '/img/products/aluminium-beam-0.jpg',
+  'fencing': '/img/products/aluminium-slat-0.jpg',
+  'outdoor-living': '/img/products/retractable-awning-0.jpg',
+  'coolroom': '/img/products/insulated-door-panel-0.jpg',
+  'insulated-wall-panel': '/img/products/insulated-eps-wall-panel-0.jpg',
+  'gutter-fascia': '/img/products/high-front-gutter-and-accessories-0.jpg',
+  'roof': '/img/products/colorbond-trimdeck-0.jpg',
+};
+getCatalog().then((cat) => {
+  document.getElementById('cats').innerHTML = cat.categories.map((c) => {
+    const p = cat.products.find((p) => p.categories.includes(c.handle) && p.images.length);
+    const img = TILE_IMAGES[c.handle] || (p ? p.images[0] : '/img/logo.png');
+    return `<a class="cat-tile" href="/shop?cat=${c.handle}">
+      <img src="${esc(img)}" alt="" loading="lazy">
+      <div class="cap"><h3>${esc(c.title)}</h3><p>${esc(c.description)}</p></div></a>`;
+  }).join('');
+  const featured = ['wpc-decking', 'aluminium-angle', 'aluminium-arch-beam', 'aluminium-beam', 'colorbond-corruagte', 'polycarbonate-sheet', 'insulated-eps-panel', 'carport'];
+  document.getElementById('featured').innerHTML = featured.map((h) => cat.byHandle[h]).filter(Boolean).map(productCard).join('');
+});
+</script>
+</body></html>
