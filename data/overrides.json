@@ -106,5 +106,83 @@
     "4.8m.": "4.8m",
     "5.4m.": "5.4m"
   },
-  "_optionsAbout": "optionValues: exact option text fixes applied after spaces are tidied and \"--\" becomes \" – \". Skipped for a product if it would make two variants identical."
+  "_optionsAbout": "optionValues: exact option text fixes applied after spaces are tidied and \"--\" becomes \" – \". Skipped for a product if it would make two variants identical.",
+  "_alsoNeedAbout": "alsoNeed: products shown under \"You may also need\" on a product page (by handle).",
+  "alsoNeed": {
+    "insulated-eps-panel": [
+      "insulated-eps-panel-accessories",
+      "high-front-gutter-and-accessories",
+      "down-pipe-accessories",
+      "structural-screw"
+    ],
+    "insulated-pir-roof-panel-10-off-automatically-applied-when-check-out": [
+      "insulated-eps-panel-accessories",
+      "high-front-gutter-and-accessories",
+      "down-pipe-accessories"
+    ],
+    "rockwool-roof-panel-by-order": [
+      "insulated-eps-panel-accessories",
+      "high-front-gutter-and-accessories"
+    ],
+    "insulated-eps-wall-panel": [
+      "insulated-eps-wall-panel-accessories",
+      "insulated-door-panel"
+    ],
+    "insulated-pir-panel": [
+      "insulated-eps-wall-panel-accessories"
+    ],
+    "rockwool-panel": [
+      "insulated-eps-wall-panel-accessories"
+    ],
+    "insulated-door-panel": [
+      "insulated-eps-door-accessories",
+      "insulated-eps-wall-panel"
+    ],
+    "twinwall-roofing-sheet": [
+      "twinwall-accessories",
+      "high-front-gutter-and-accessories"
+    ],
+    "solid-polycarbonate-sheet": [
+      "solid-polycarbonate-accessories"
+    ],
+    "polycarbonate-sheet": [
+      "single-polycarbonate-roofing-sheet-accessories",
+      "high-front-gutter-and-accessories"
+    ],
+    "wpc-decking": [
+      "decking-accessories-pack"
+    ],
+    "cladding-wall": [
+      "cladding-wall-accessories",
+      "silicon-clear"
+    ],
+    "aluminium-slat": [
+      "aluminium-slat-accessories",
+      "aluminium-post-copy"
+    ],
+    "colorbond-corruagte": [
+      "high-front-gutter-and-accessories",
+      "down-pipe-accessories"
+    ],
+    "colorbond-trimdeck": [
+      "high-front-gutter-and-accessories",
+      "down-pipe-accessories"
+    ],
+    "aluminium-post-copy": [
+      "post-holder",
+      "plastic-post-foot-90-90",
+      "plastic-end-cap",
+      "aluminium-beam"
+    ],
+    "aluminium-beam": [
+      "aluminium-bracket",
+      "aluminium-corner-bracket",
+      "plastic-end-cap",
+      "structural-screw"
+    ],
+    "aluminium-arch-beam": [
+      "aluminium-bracket",
+      "aluminium-post-copy"
+    ]
+  }
 }

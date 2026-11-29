@@ -56,6 +56,8 @@ getCatalog().then((cat) => {
         <button class="btn" id="add">Add to cart</button>
       </div>
       ${GUIDES[p.handle] ? `<p><a class="btn ghost" href="${GUIDES[p.handle]}">📘 View installation guide</a></p>` : ''}
+      ${(p.alsoNeed || []).length ? `<div class="also-need"><h3>You may also need</h3>${p.alsoNeed.map((h) => cat.byHandle[h]).filter(Boolean).map((x) =>
+        `<a href="/product?handle=${encodeURIComponent(x.handle)}"><img src="${esc(x.images[0] || '/img/logo.png')}" alt="" loading="lazy"><span>${esc(x.title)}</span><span class="muted">${priceInfo(x).onRequest ? 'Price on request' : (priceInfo(x).from ? 'from ' : '') + money(priceInfo(x).min)}</span></a>`).join('')}</div>` : ''}
       <div class="info-box">Need a large quantity, custom lengths or installation? Call <a href="tel:1300242799">1300 242 799</a> or <a href="/contact#quote">request a quote</a>. Pick up from our Auburn store or have it delivered (<a href="/policies#delivery">delivery fees</a>).</div>
       <p class="muted" style="font-size:13px;margin-top:10px">${p.handle === 'insulated-eps-panel' ? '<strong>Please order carefully: EPS roof panels can’t be returned.</strong> ' : ''}Returns within 7 days, unused and in original packaging with your receipt. Cut-to-size and custom items can’t be returned. <a href="/policies#returns">Returns policy</a></p>
     </div>
@@ -114,7 +116,7 @@ getCatalog().then((cat) => {
 
   // Description is sanitised to simple formatting tags by the import script.
   if (p.description) document.getElementById('desc').innerHTML = '<h2>Description</h2>' + p.description;
-  const related = cat.products.filter((x) => x.handle !== p.handle && x.categories.some((c) => p.categories.includes(c))).slice(0, 4);
+  const related = cat.products.filter((x) => x.handle !== p.handle && !(p.alsoNeed || []).includes(x.handle) && x.categories.some((c) => p.categories.includes(c))).slice(0, 4);
   if (related.length) { document.getElementById('related').innerHTML = related.map(productCard).join(''); document.getElementById('related-wrap').hidden = false; }
 });
 </script>

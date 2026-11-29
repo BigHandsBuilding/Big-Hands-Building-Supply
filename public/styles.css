@@ -318,3 +318,12 @@ table.admin td { padding: 8px; border-bottom: 1px solid var(--line); vertical-al
 .enq-msg.out{background:#eef5ee;border-left:3px solid var(--brand)}
 .enq-reply{margin:6px 0 10px}
 .enq-reply textarea{width:100%;font:inherit;padding:8px;border:1px solid var(--line);border-radius:4px}
+
+/* "You may also need" on product pages */
+.also-need{margin:18px 0;border:1px solid var(--line);border-radius:6px;padding:12px 14px}
+.also-need h3{margin:0 0 8px;font-size:16px}
+.also-need a{display:grid;grid-template-columns:48px 1fr auto;gap:10px;align-items:center;padding:6px 0;border-top:1px solid var(--line);text-decoration:none;color:inherit}
+.also-need a:first-of-type{border-top:0}
+.also-need img{width:48px;height:48px;object-fit:cover;border-radius:4px;background:var(--line)}
+.also-need a span:nth-child(2){font-weight:600}
+.also-need a:hover span:nth-child(2){color:var(--brand)}
