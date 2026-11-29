@@ -66,6 +66,27 @@ async function settleEdit(id) {
 };
 const STATUS = { new: 'New', packed: 'Packed', collected: 'Collected', delivered: 'Delivered', cancelled: 'Cancelled' };
 const st = (o) => (o.cancelled ? 'cancelled' : (statusById[o.id] && statusById[o.id].status) || 'new');
+// MYOB: until orders flow into MYOB automatically, staff key them in. These help: a copy-ready summary and an "entered" tick.
+const inMyob = (o) => !!(statusById[o.id] && statusById[o.id].myob_entered_at);
+function myobText(o) {
+  const d = new Date(o.created * 1000).toLocaleDateString('en-AU');
+  const lines = (o.items || []).map((i) => {
+    const [desc, note] = splitNote(i.description);
+    const unit = i.unit != null ? Number(i.unit) : null;
+    return `${i.quantity} x ${i.sku ? '[' + i.sku + '] ' : ''}${desc}${unit != null ? ` @ ${money(unit)} inc GST = ${money(unit * i.quantity)}` : ''}${note ? `\n    Note: ${note}` : ''}`;
+  });
+  if (o.kind === 'session' && !o.edit && o.shippingFee > 0) lines.push(`1 x Delivery @ ${money(o.shippingFee)} inc GST`);
+  return [`Order #${o.reference} (${o.origin || 'Website'}) – ${d}`,
+    `Customer: ${o.customer.name || ''}${o.customer.phone ? ' · ' + o.customer.phone : ''}${o.customer.email ? ' · ' + o.customer.email : ''}`,
+    o.fulfilment === 'delivery' ? `Ship to: ${o.address || 'address not given'}${ddate(o) ? ' · delivery ' + new Date(ddate(o) + 'T00:00').toLocaleDateString('en-AU') : ''}` : 'Pick up – Auburn',
+    `Payment: ${o.payment}`, '', ...lines, '',
+    `Total: ${money(o.edit ? o.edit.total : o.total)} inc GST`, o.notes ? `Notes: ${o.notes}` : ''].filter((x, i, a) => x !== '' || a[i - 1] !== '').join('\n').trim();
+}
+async function copyForMyob(o) {
+  const t = myobText(o);
+  try { await navigator.clipboard.writeText(t); toast('Copied — paste it beside MYOB while you key in the invoice'); }
+  catch { prompt('Copy this order for MYOB:', t); }
+}
 const ddate = (o) => statusById[o.id] && statusById[o.id].delivery_date;
 const lastSeen = () => { try { return Number(localStorage.getItem('bh_orders_seen')) || 0; } catch { return 0; } };
 // Orders that arrived since this browser last opened the Orders tab stay highlighted for the whole visit.
@@ -111,7 +132,7 @@ async function renderOrders({ quiet = false } = {}) {
   tab.innerHTML = `
     <div class="toolbar">
       <div class="chips" id="o-filter" style="margin:0">
-        ${chip('active', 'To do')}${chip('pickup', 'Pick-ups')}${chip('delivery', 'Deliveries')}${chip('today', `Today’s deliveries (${todays.length})`)}${chip('done', 'Completed')}${chip('all', 'All')}
+        ${chip('active', 'To do')}${chip('pickup', 'Pick-ups')}${chip('delivery', 'Deliveries')}${chip('today', `Today’s deliveries (${todays.length})`)}${chip('done', 'Completed')}${chip('myob', `Not in MYOB yet (${orders.filter((o) => !o.cancelled && !inMyob(o)).length})`)}${chip('all', 'All')}
       </div>
       <button class="btn" id="print-today" ${todays.length ? '' : 'disabled'}>🖨 Print today’s deliveries (${todays.length})</button>
     </div>
@@ -133,6 +154,7 @@ async function renderOrders({ quiet = false } = {}) {
       if (orderFilter === 'delivery') return o.fulfilment === 'delivery' && ['new', 'packed'].includes(s);
       if (orderFilter === 'today') return todays.includes(o);
       if (orderFilter === 'done') return ['collected', 'delivered', 'cancelled'].includes(s);
+      if (orderFilter === 'myob') return !o.cancelled && !inMyob(o);
       return true;
     });
     document.getElementById('o-rows').innerHTML = list.map((o) => {
@@ -148,13 +170,20 @@ async function renderOrders({ quiet = false } = {}) {
           : '<strong>🏬 Pick up</strong><br><span class="muted">Auburn store</span>'}</td>
         <td>${o.cancelled ? '<span class="status void">Cancelled</span>' : `<select data-status="${o.id}">${['new', 'packed', finalState, 'cancelled'].map((k) => `<option value="${k}" ${k === s ? 'selected' : ''}>${STATUS[k]}</option>`).join('')}</select>`}
           ${statusById[o.id] && statusById[o.id].printed_at ? `<br><span class="muted" style="font-size:12px">Printed ${new Date(statusById[o.id].printed_at).toLocaleDateString('en-AU')}</span>` : ''}</td>
-        <td><button class="btn" style="padding:8px 12px;font-size:13px" data-print="${o.id}">🖨 Packing list</button>${o.cancelled ? '' : `<br><button class="btn ghost" style="padding:6px 12px;font-size:13px;margin-top:6px" data-edit="${o.id}">✏️ Edit order</button>`}</td></tr>`;
+        <td><button class="btn" style="padding:8px 12px;font-size:13px" data-print="${o.id}">🖨 Packing list</button>${o.cancelled ? '' : `<br><button class="btn ghost" style="padding:6px 12px;font-size:13px;margin-top:6px" data-edit="${o.id}">✏️ Edit order</button>
+          <br><button class="btn ghost" style="padding:6px 12px;font-size:13px;margin-top:6px" data-myobcopy="${o.id}">📋 Copy for MYOB</button>
+          <br><label class="muted" style="font-size:12px;display:inline-flex;gap:4px;align-items:center;margin-top:6px"><input type="checkbox" data-myob="${o.id}" ${inMyob(o) ? 'checked' : ''}> Entered in MYOB${inMyob(o) ? ` ${new Date(statusById[o.id].myob_entered_at).toLocaleDateString('en-AU')}` : ''}</label>`}</td></tr>`;
     }).join('') || `<tr><td colspan="6">${q ? 'No orders match your search.' : 'No orders here.'}</td></tr>`;
     document.querySelectorAll('[data-status]').forEach((el) => el.onchange = () => saveStatus(el.dataset.status, { status: el.value }).then(() => { draw(); updateBadges(); }));
     document.querySelectorAll('[data-date]').forEach((el) => el.onchange = () => saveStatus(el.dataset.date, { delivery_date: el.value || null }).then(() => renderOrders()));
     document.querySelectorAll('[data-print]').forEach((el) => el.onclick = () => printOrders([orders.find((o) => o.id === el.dataset.print)]));
     document.querySelectorAll('[data-copy]').forEach((el) => el.onclick = (e) => { e.preventDefault(); copyText(el.dataset.copy); });
     document.querySelectorAll('[data-edit]').forEach((el) => el.onclick = () => openNewOrder({ edit: orders.find((o) => o.id === el.dataset.edit) }));
+    document.querySelectorAll('[data-myobcopy]').forEach((el) => el.onclick = () => copyForMyob(orders.find((o) => o.id === el.dataset.myobcopy)));
+    document.querySelectorAll('[data-myob]').forEach((el) => el.onchange = async () => {
+      await saveStatus(el.dataset.myob, { myob_entered_at: el.checked ? new Date().toISOString() : null });
+      renderOrders({ quiet: true });
+    });
     document.querySelectorAll('[data-settle]').forEach((el) => el.onclick = async (e) => {
       e.preventDefault(); if (!confirm('Has the difference been charged or refunded?')) return;
       await settleEdit(el.dataset.settle); toast('Marked as settled'); renderOrders({ quiet: true });
