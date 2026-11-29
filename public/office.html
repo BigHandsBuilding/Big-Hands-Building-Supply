@@ -522,7 +522,7 @@ function printQuote(q) {
   const ref = 'Q' + new Date().toISOString().slice(2, 10).replace(/-/g, '') + '-' + String(Math.floor(Math.random() * 900) + 100);
   document.getElementById('print-area').innerHTML = `<div class="packing">
     <div class="pk-head">
-      <div><img src="/img/logo.png" alt="" style="height:56px"><div style="font-size:12px">Big Hands Building Supplies · 60-68 Hampstead Road, Auburn NSW 2144<br>1300 242 799 · info@bighandsbuildingsupplies.com.au</div></div>
+      <div><img src="/img/logo.png" alt="" style="height:56px"><div style="font-size:12px">Big Hands Building Supply Australia Pty Ltd · ABN 36 617 480 396<br>60-68 Hampstead Road, Auburn NSW 2144 · 1300 242 799 · info@bighandsbuildingsupplies.com.au</div></div>
       <div style="text-align:right"><div class="pk-title">QUOTE</div><div class="pk-ref">${ref}</div><div>Date ${fmtDate(Date.now())}</div><div>Valid until ${fmtDate(valid)}</div></div>
     </div>
     <table class="pk-info" style="margin-top:14px"><tr>

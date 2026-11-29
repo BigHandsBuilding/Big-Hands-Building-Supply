@@ -125,7 +125,7 @@ async function renderChrome() {
         <div><h4>Products</h4><div id="foot-cats"></div></div>
         <div><h4>Contact Info</h4><p>📍 ${esc(SITE.address)}</p><a href="mailto:${SITE.email}">✉ ${SITE.email}</a><a href="tel:${SITE.phone.replace(/\s/g, '')}">📞 ${SITE.phone}</a></div>
       </div>
-      <div class="copy"><span>© ${new Date().getFullYear()} ${SITE.name}. All prices in AUD and include GST.</span><span>Secure payments by Stripe</span></div>
+      <div class="copy"><span>© ${new Date().getFullYear()} Big Hands Building Supply Australia Pty Ltd · ABN 36 617 480 396. All prices in AUD and include GST.</span><span>Secure payments by Stripe</span></div>
     </div></footer>`;
   document.body.insertAdjacentHTML('afterbegin', header);
   document.body.insertAdjacentHTML('beforeend', footer);
