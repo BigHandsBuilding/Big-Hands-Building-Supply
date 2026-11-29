@@ -44,7 +44,26 @@ async function start() {
 }
 
 /* ================= Orders ================= */
-let orders = [], statusById = {}, orderFilter = 'active', orderQuery = '';
+let orders = [], statusById = {}, editsById = {}, orderFilter = 'active', orderQuery = '';
+// Edits saved for PAID orders (Stripe keeps the original payment): items, address and notes shown on the desk and packing slip.
+const round2 = (n) => Math.round(n * 100) / 100;
+function applyEdit(o) {
+  const e = editsById[o.id];
+  if (!e) return o;
+  const balance = round2(Number(e.total) - Number(e.paid_total));
+  return { ...o, items: e.items, fulfilment: e.fulfilment, address: e.address, notes: e.notes,
+    edit: { total: Number(e.total), paidTotal: Number(e.paid_total), balance, settled: e.settled, by: e.updated_by, at: e.updated_at } };
+}
+const balanceHtml = (o) => {
+  if (!o.edit || o.edit.settled || Math.abs(o.edit.balance) < 0.01) return '';
+  return (o.edit.balance > 0 ? `<span class="status due">Customer owes ${money(o.edit.balance)}</span>` : `<span class="status due">Refund due ${money(-o.edit.balance)}</span>`) +
+    ` <a href="#" data-settle="${esc(o.id)}" style="font-size:12px">Mark as settled</a>`;
+};
+async function settleEdit(id) {
+  const { error } = await sb.from('order_edits').update({ settled: true }).eq('order_id', id);
+  if (error) return alert(friendlyError(error));
+  if (editsById[id]) editsById[id].settled = true;
+};
 const STATUS = { new: 'New', packed: 'Packed', collected: 'Collected', delivered: 'Delivered', cancelled: 'Cancelled' };
 const st = (o) => (o.cancelled ? 'cancelled' : (statusById[o.id] && statusById[o.id].status) || 'new');
 const ddate = (o) => statusById[o.id] && statusById[o.id].delivery_date;
@@ -76,6 +95,10 @@ async function renderOrders({ quiet = false } = {}) {
     const { data: rows, error } = ids.length ? await sb.from('order_status').select('*').in('order_id', ids) : { data: [] };
     if (error) throw error;
     statusById = Object.fromEntries(rows.map((r) => [r.order_id, r]));
+    const { data: edits, error: e2 } = ids.length ? await sb.from('order_edits').select('*').in('order_id', ids) : { data: [] };
+    if (e2) throw e2;
+    editsById = Object.fromEntries(edits.map((r) => [r.order_id, r]));
+    orders = orders.map(applyEdit);
   } catch (e) { if (seq === tabSeq && !quiet) tab.innerHTML = `<p class="error">${esc(friendlyError(e))}</p>`; return; }
   if (seq !== tabSeq) return;
   const seenBefore = seenAtOpen;
@@ -117,7 +140,7 @@ async function renderOrders({ quiet = false } = {}) {
       const finalState = o.fulfilment === 'delivery' ? 'delivered' : 'collected';
       const isNew = seenBefore && o.created > seenBefore;
       return `<tr${isNew ? ' style="background:#fff6dc"' : ''}>
-        <td><strong>#${esc(o.reference)}</strong>${isNew ? ' <span class="status due">New</span>' : ''}${o.warning ? `<br><span class="error" style="font-size:12px">⚠ ${esc(o.warning)}</span>` : ''}<br><span class="muted">${fmtDate(o.created * 1000)}${o.origin && o.origin !== 'Website' ? ' · ' + esc(o.origin) : ''}</span><br>${money(o.total)}<br><span class="status ${o.paid ? 'paid' : 'unpaid'}">${esc(o.payment)}</span>${o.payUrl ? `<br><a href="#" data-copy="${esc(o.payUrl)}" style="font-size:12px">Copy payment link</a>` : ''}</td>
+        <td><strong>#${esc(o.reference)}</strong>${isNew ? ' <span class="status due">New</span>' : ''}${o.warning ? `<br><span class="error" style="font-size:12px">⚠ ${esc(o.warning)}</span>` : ''}<br><span class="muted">${fmtDate(o.created * 1000)}${o.origin && o.origin !== 'Website' ? ' · ' + esc(o.origin) : ''}</span><br>${money(o.total)}<br><span class="status ${o.paid ? 'paid' : 'unpaid'}">${esc(o.payment)}</span>${o.edit ? `<br><span class="muted" style="font-size:12px">✏️ Edited${o.edit.by ? ' by ' + esc(o.edit.by) : ''}</span> ${balanceHtml(o)}` : ''}${o.replaces ? `<br><span class="muted" style="font-size:12px">✏️ Edited (replaces #${esc(o.replaces)})</span>` : ''}${o.payUrl ? `<br><a href="#" data-copy="${esc(o.payUrl)}" style="font-size:12px">Copy payment link</a>` : ''}</td>
         <td>${esc(o.customer.name)}<br>${o.customer.phone ? `<a href="tel:${esc(o.customer.phone)}">${esc(o.customer.phone)}</a><br>` : ''}<span class="muted">${esc(o.customer.email || '')}</span></td>
         <td>${o.items.slice(0, 4).map((i) => `${i.quantity} × ${itemHtml(i.description)}`).join('<br>')}${o.items.length > 4 ? `<br><span class="muted">+ ${o.items.length - 4} more</span>` : ''}<br><span class="muted">${count} item${count === 1 ? '' : 's'}</span>${o.notes ? `<br><em>“${esc(o.notes)}”</em>` : ''}</td>
         <td>${o.fulfilment === 'delivery'
@@ -125,12 +148,17 @@ async function renderOrders({ quiet = false } = {}) {
           : '<strong>🏬 Pick up</strong><br><span class="muted">Auburn store</span>'}</td>
         <td>${o.cancelled ? '<span class="status void">Cancelled</span>' : `<select data-status="${o.id}">${['new', 'packed', finalState, 'cancelled'].map((k) => `<option value="${k}" ${k === s ? 'selected' : ''}>${STATUS[k]}</option>`).join('')}</select>`}
           ${statusById[o.id] && statusById[o.id].printed_at ? `<br><span class="muted" style="font-size:12px">Printed ${new Date(statusById[o.id].printed_at).toLocaleDateString('en-AU')}</span>` : ''}</td>
-        <td><button class="btn" style="padding:8px 12px;font-size:13px" data-print="${o.id}">🖨 Packing list</button></td></tr>`;
+        <td><button class="btn" style="padding:8px 12px;font-size:13px" data-print="${o.id}">🖨 Packing list</button>${o.cancelled ? '' : `<br><button class="btn ghost" style="padding:6px 12px;font-size:13px;margin-top:6px" data-edit="${o.id}">✏️ Edit order</button>`}</td></tr>`;
     }).join('') || `<tr><td colspan="6">${q ? 'No orders match your search.' : 'No orders here.'}</td></tr>`;
     document.querySelectorAll('[data-status]').forEach((el) => el.onchange = () => saveStatus(el.dataset.status, { status: el.value }).then(() => { draw(); updateBadges(); }));
     document.querySelectorAll('[data-date]').forEach((el) => el.onchange = () => saveStatus(el.dataset.date, { delivery_date: el.value || null }).then(() => renderOrders()));
     document.querySelectorAll('[data-print]').forEach((el) => el.onclick = () => printOrders([orders.find((o) => o.id === el.dataset.print)]));
     document.querySelectorAll('[data-copy]').forEach((el) => el.onclick = (e) => { e.preventDefault(); copyText(el.dataset.copy); });
+    document.querySelectorAll('[data-edit]').forEach((el) => el.onclick = () => openNewOrder({ edit: orders.find((o) => o.id === el.dataset.edit) }));
+    document.querySelectorAll('[data-settle]').forEach((el) => el.onclick = async (e) => {
+      e.preventDefault(); if (!confirm('Has the difference been charged or refunded?')) return;
+      await settleEdit(el.dataset.settle); toast('Marked as settled'); renderOrders({ quiet: true });
+    });
   };
   document.querySelectorAll('#o-filter [data-f]').forEach((c) => c.onclick = (e) => {
     e.preventDefault(); orderFilter = c.dataset.f; orderQuery = ''; document.getElementById('o-search').value = '';
@@ -230,6 +258,7 @@ function packingList(o) {
       <td>If you need to change the delivery date or address, please contact our office on 02 7901 9150 or 1300 242 799 at least 48 hours before the scheduled delivery. A $100 storage charge may apply if the ordered item isn’t picked up within 7 days after the order is available.${delivery ? ' Someone must be on site to help unload.' : ''}</td>
     </tr><tr><td colspan="2"><strong>Customer ABN:</strong></td></tr></table>
     ${!o.paid && !o.cancelled ? `<div class="pk-notes"><strong>⚠ NOT YET PAID</strong> — collect ${money(o.total)} before handing over.</div>` : ''}
+    ${o.paid && o.edit && !o.edit.settled && o.edit.balance >= 0.01 ? `<div class="pk-notes"><strong>⚠ BALANCE OWING</strong> — order changed after payment: collect ${money(o.edit.balance)} before handing over.</div>` : ''}
     <table class="pk-sign"><tr><td>Approved By Customer:</td><td>Approved By Bighands Storeman:</td></tr></table>
   </div>`;
 }
@@ -650,7 +679,10 @@ async function openCustomer(c, statuses) {
   const fetchOrder = async (id) => {
     const s = await Auth.session();
     const res = await fetch('/api/office/order/' + encodeURIComponent(id), { headers: { Authorization: 'Bearer ' + s.access_token } });
-    const d = await res.json(); if (!res.ok) throw new Error(d.error || 'Could not load order'); return d.order;
+    const d = await res.json(); if (!res.ok) throw new Error(d.error || 'Could not load order');
+    const { data: e } = await sb.from('order_edits').select('*').eq('order_id', d.order.id).maybeSingle();
+    if (e) editsById[e.order_id] = e;
+    return applyEdit(d.order);
   };
   bg.querySelectorAll('[data-items]').forEach((a) => a.onclick = async (e) => {
     e.preventDefault(); const tr = bg.querySelector(`[data-itemsrow="${a.dataset.items}"]`); tr.hidden = !tr.hidden;
@@ -719,13 +751,14 @@ async function openNewOrder(prefill = {}) {
   const index = [];
   for (const p of cat.products) for (const v of p.variants) {
     const label = v.options.length && v.title !== p.title ? `${p.title} – ${v.title}` : p.title;
-    index.push({ variantId: v.id, label, price: salePrice(v), regular: v.price, promo: v.promo || null, tiers: v.tiers || [], available: v.available, hay: (label + ' ' + (v.sku || '')).toLowerCase() });
+    index.push({ variantId: v.id, sku: v.sku || '', label, price: salePrice(v), regular: v.price, promo: v.promo || null, tiers: v.tiers || [], available: v.available, hay: (label + ' ' + (v.sku || '')).toLowerCase() });
   }
   const lines = []; // { variantId?, description, price, qty, note, base, tiers, manual, isDelivery }
   const bg = document.createElement('div');
   bg.className = 'modal-bg';
   bg.innerHTML = `<div class="modal" role="dialog" aria-modal="true" aria-labelledby="no-title" style="max-width:920px">
     <h2 id="no-title" style="margin-top:0">New phone / counter order</h2>
+    <div id="no-editinfo" class="info-box" hidden style="margin-bottom:12px"></div>
     <div class="chips" id="no-type"><a href="#" class="chip active" data-type="phone">📞 Phone order</a><a href="#" class="chip" data-type="counter">🏬 Counter order</a></div>
     <label for="no-search" style="font-weight:700;font-family:var(--font);font-size:14px">Add products</label>
     <input id="no-search" type="search" placeholder="Type to search, e.g. trimdeck surfmist 4.5" style="width:100%;padding:10px;border:1px solid var(--line);border-radius:4px;font:inherit" autocomplete="off">
@@ -752,7 +785,7 @@ async function openNewOrder(prefill = {}) {
             <button type="button" class="btn ghost" id="no-delcalc" style="padding:10px 14px;font-size:13px">Calculate delivery fee</button> <span id="no-delmsg" class="muted" style="font-size:13px"></span></div>
         </div></div>
       <div class="full"><label for="no-notes">Notes for the warehouse <span class="muted">(optional)</span></label><input id="no-notes" maxlength="450"></div>
-      <div class="full"><label>Payment</label>
+      <div class="full" id="no-paysec"><label>Payment</label>
         <label class="check"><input type="radio" name="no-pay" value="paid"> Paid now
           <select id="no-method" style="margin-left:8px"><option value="">How?</option><option value="card">Card (EFTPOS)</option><option value="cash">Cash</option><option value="transfer">Bank transfer</option></select></label>
         <label class="check"><input type="radio" name="no-pay" value="later" checked> Pays on pick-up / delivery</label>
@@ -784,6 +817,44 @@ async function openNewOrder(prefill = {}) {
   if (prefill.phone) $('#no-phone').value = prefill.phone;
   if (prefill.email) $('#no-email').value = prefill.email;
   if (prefill.notes) $('#no-notes').value = prefill.notes;
+  if (prefill.lines) lines.push(...prefill.lines);
+  const editing = prefill.edit || null;
+  if (editing) setupEdit(editing);
+  // Edit mode: load the order's items, address and notes into the form.
+  function setupEdit(o) {
+    const overlay = o.editable !== 'replace';
+    $('#no-title').textContent = `Edit order #${o.reference}`;
+    $('#no-type').hidden = true; $('#no-paysec').hidden = true; $('#no-quote').hidden = true;
+    $('#no-submit').textContent = 'Save changes';
+    ['#no-name', '#no-phone', '#no-email'].forEach((q) => { $(q).readOnly = true; });
+    $('#no-name').value = o.customer.name || ''; $('#no-phone').value = o.customer.phone || ''; $('#no-email').value = o.customer.email || '';
+    $('#no-notes').value = o.notes || '';
+    const info = $('#no-editinfo'); info.hidden = false;
+    info.innerHTML = overlay
+      ? `This order is <strong>${o.paid ? 'already paid (' + money(o.edit ? o.edit.paidTotal : o.total) + ')' : esc(o.payment)}</strong>. Your changes update the order desk and packing slip; Stripe keeps the original payment. If the total changes you’ll see what the customer owes or what to refund.${o.edit ? ' <a href="#" id="no-restore">Undo all changes (back to the original order)</a>' : ''}`
+      : `This order isn’t paid yet. Saving replaces the customer’s invoice with a corrected one (new order number, same customer)${o.payUrl ? ' and emails them the new payment link' : ''}.`;
+    for (const i of o.items || []) {
+      const [desc, note] = splitNote(i.description);
+      const isDel = /^Delivery( \([^)]*\))? – /.test(desc);
+      const hit = i.variantId && index.find((x) => x.variantId === i.variantId);
+      lines.push({ variantId: hit ? i.variantId : undefined, description: desc, note, price: i.unit != null ? i.unit : '', qty: i.quantity, manual: true, isDelivery: isDel,
+                   base: hit ? hit.regular : undefined, tiers: hit ? hit.tiers : [], promo: hit ? hit.promo : null });
+    }
+    if (o.kind === 'session' && !o.edit && o.shippingFee > 0) lines.push({ isDelivery: true, description: 'Delivery – as booked online', price: o.shippingFee, qty: 1, note: '' });
+    bg.querySelector(`[name=no-ful][value=${o.fulfilment === 'delivery' ? 'delivery' : 'pickup'}]`).checked = true;
+    $('#no-del').hidden = o.fulfilment !== 'delivery';
+    const m = String(o.address || '').match(/^(.*?),\s*([^,]+?),?\s+NSW,?\s+(\d{4})$/);
+    if (m) { $('#no-address').value = m[1]; $('#no-suburb').value = m[2]; $('#no-postcode').value = m[3]; } else $('#no-address').value = o.address || '';
+    if (ddate(o)) $('#no-date').value = ddate(o);
+    const restore = bg.querySelector('#no-restore');
+    if (restore) restore.onclick = async (e) => {
+      e.preventDefault();
+      if (!confirm('Undo all changes and go back to the original order?')) return;
+      const { error } = await sb.from('order_edits').delete().eq('order_id', o.id);
+      if (error) return alert(friendlyError(error));
+      delete editsById[o.id]; close(); toast('Back to the original order'); renderOrders({ quiet: true });
+    };
+  }
   $('#no-quote').onclick = () => {
     const msg = $('#no-msg'); msg.textContent = '';
     if (!lines.length) { msg.textContent = 'Add at least one item to quote.'; return; }
@@ -882,6 +953,7 @@ async function openNewOrder(prefill = {}) {
     if (!lines.length) { msg.textContent = 'Add at least one item.'; return; }
     const payment = bg.querySelector('[name=no-pay]:checked').value;
     if (lines.some((l) => !l.variantId && !String(l.description).trim())) { msg.textContent = 'Give each custom line a description.'; return; }
+    if (editing) return saveEdit(msg, btn);
     if (payment === 'paid' && !$('#no-method').value) { msg.textContent = 'Choose how the customer paid (card, cash or bank transfer).'; return; }
     if (payment === 'link' && !$('#no-email').value.trim()) { msg.textContent = 'Enter the customer’s email to send them a payment link.'; return; }
     btn.disabled = true; btn.textContent = 'Creating…';
@@ -901,6 +973,7 @@ async function openNewOrder(prefill = {}) {
         <p style="display:flex;gap:10px;flex-wrap:wrap;margin-top:16px"><button class="btn" id="no-print">🖨 Print packing list</button><button class="btn ghost" id="no-done">Done</button></p>`;
       if (payment === 'link' && out.payUrl) bg.querySelector('#no-copy').onclick = (ev) => { ev.preventDefault(); copyText(out.payUrl); };
       customersCache = null;
+      if (prefill.settles) await settleEdit(prefill.settles);
       if (currentTab === 'orders') await renderOrders({ quiet: true });
       bg.querySelector('#no-done').onclick = close;
       bg.querySelector('#no-print').onclick = async () => {
@@ -912,6 +985,55 @@ async function openNewOrder(prefill = {}) {
       msg.textContent = friendlyError(err); btn.disabled = false; btn.textContent = 'Create order';
     }
   };
+
+  async function saveEdit(msg, btn) {
+    const o = editing, fulfilment = bg.querySelector('[name=no-ful]:checked').value;
+    if (fulfilment === 'delivery' && !$('#no-address').value.trim()) { msg.textContent = 'Enter the delivery address.'; return; }
+    const total = round2(lines.reduce((s, l) => s + (Number(l.price) || 0) * (Number(l.qty) || 0), 0));
+    if (!(total > 0)) { msg.textContent = 'The order total can’t be $0. To cancel an order, set its status to Cancelled.'; return; }
+    btn.disabled = true; btn.textContent = 'Saving…';
+    const date = fulfilment === 'delivery' ? $('#no-date').value || null : null;
+    try {
+      let html;
+      if (o.editable === 'replace') {
+        const s = await Auth.session();
+        const res = await fetch('/api/office/order/' + encodeURIComponent(o.id) + '/replace', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + s.access_token },
+          body: JSON.stringify({ fulfilment, address: fullAddress(), notes: $('#no-notes').value,
+            items: lines.map((l) => l.variantId ? { variantId: l.variantId, qty: l.qty, price: l.price, note: l.note || '' } : { description: l.description, price: l.price, qty: l.qty, note: l.note || '' }) }) });
+        const out = await res.json();
+        if (!res.ok) throw new Error(out.error || 'Could not save the changes');
+        const old = statusById[o.id] || {};
+        await saveStatus(out.id, { status: old.status || 'new', delivery_date: date || old.delivery_date || null, staff_note: old.staff_note || null });
+        html = `<h2 style="margin-top:0">Order updated ✅</h2><p>New order number <strong>#${esc(out.reference)}</strong> (replaces #${esc(o.reference)}). Total <strong>${money(out.total)}</strong>${Math.abs(out.total - out.oldTotal) >= 0.01 ? ` (was ${money(out.oldTotal)})` : ''}.</p>
+          ${out.payUrl ? '<p>The customer has been emailed the updated payment link.</p>' : ''}`;
+      } else {
+        const sku = (id) => (index.find((x) => x.variantId === id) || {}).sku || '';
+        const items = lines.map((l) => ({ description: String(l.description).trim() + (String(l.note || '').trim() ? ' — NOTE: ' + String(l.note).trim() : ''),
+          quantity: Number(l.qty) || 1, unit: Number(l.price) || 0, sku: l.variantId ? sku(l.variantId) : '', variantId: l.variantId || null }));
+        const paidTotal = o.edit ? o.edit.paidTotal : (o.paid ? o.total : 0);
+        const { error } = await sb.from('order_edits').upsert({ order_id: o.id, items, fulfilment, address: fulfilment === 'delivery' ? fullAddress() : '',
+          notes: $('#no-notes').value.trim(), total, paid_total: paidTotal, settled: false, updated_at: new Date().toISOString() });
+        if (error) throw error;
+        if (date !== (ddate(o) || null)) await saveStatus(o.id, { delivery_date: date });
+        const bal = round2(total - paidTotal);
+        html = `<h2 style="margin-top:0">Order #${esc(o.reference)} updated ✅</h2><p>New total <strong>${money(total)}</strong>${o.paid ? ` · paid ${money(paidTotal)}` : ''}.</p>
+          ${bal >= 0.01 && o.paid ? `<div class="alert">The customer owes <strong>${money(bal)}</strong>. Charge it now, or it will show on the packing slip to collect.<p style="margin:10px 0 0"><button class="btn" id="no-charge">Charge ${money(bal)} (new order)</button></p></div>` : ''}
+          ${bal <= -0.01 && o.paid ? `<div class="alert">Refund the customer <strong>${money(-bal)}</strong>. ${o.kind === 'session' ? `In Stripe, open the payment and click <em>Refund</em> (partial: ${money(-bal)}). <a href="https://dashboard.stripe.com/search?query=${encodeURIComponent(o.id)}" target="_blank" rel="noopener">Find it in Stripe →</a>` : 'They paid by card, cash or bank transfer at the counter, so refund them the same way.'}</div>` : ''}`;
+      }
+      bg.querySelector('.modal').innerHTML = html + '<p style="display:flex;gap:10px;flex-wrap:wrap;margin-top:16px"><button class="btn ghost" id="no-done">Done</button></p>';
+      bg.querySelector('#no-done').onclick = close;
+      const charge = bg.querySelector('#no-charge');
+      if (charge) charge.onclick = () => {
+        const bal = round2(total - (o.edit ? o.edit.paidTotal : o.total));
+        close();
+        openNewOrder({ settles: o.id, name: o.customer.name, phone: o.customer.phone, email: o.customer.email, notes: `Extra charge for changes to order #${o.reference}`,
+          lines: [{ description: `Changes to order #${o.reference}`, price: bal, qty: 1, note: '', manual: true }] });
+      };
+      await renderOrders({ quiet: true });
+    } catch (err) {
+      msg.textContent = friendlyError(err); btn.disabled = false; btn.textContent = 'Save changes';
+    }
+  }
 }
 
 start();

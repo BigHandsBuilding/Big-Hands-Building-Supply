@@ -341,15 +341,19 @@ function sessionToOrder(s, items) {
     customer: { name: (s.customer_details && s.customer_details.name) || (ship && ship.name) || '', email: s.customer_details && s.customer_details.email, phone: s.customer_details && s.customer_details.phone },
     address: delivery && a ? [a.line1, a.line2, a.city, a.state, a.postal_code].filter(Boolean).join(', ') : '',
     notes: '',
-    items: items ? items.map((i) => ({ description: i.description, detail: '', quantity: i.quantity, sku: skuByName.get(i.description) || '' })) : null,
+    items: items ? items.map((i) => ({ description: i.description, detail: '', quantity: i.quantity, sku: skuByName.get(i.description) || '',
+      unit: i.quantity ? Math.round(i.amount_total / i.quantity) / 100 : 0, variantId: variantByName.get(i.description) || null })) : null,
+    // Online orders that collected a delivery fee: shown as a line so edits and totals add up.
+    shippingFee: s.shipping_cost ? s.shipping_cost.amount_total / 100 : 0,
+    kind: 'session', editable: 'overlay',
     cancelled: false,
     warning: delivery && md.delivery_postcode && shipPc && shipPc !== md.delivery_postcode
       ? `Delivery fee was quoted for postcode ${md.delivery_postcode}, but the address entered is in ${shipPc}. Check the fee before booking.` : '',
   };
 }
 // Online checkout line items only carry the item name, so look the MYOB item number (SKU) up from the catalogue.
-const skuByName = new Map();
-for (const p of catalog.products) for (const v of p.variants) if (v.sku) skuByName.set(itemName(p, v), v.sku);
+const skuByName = new Map(), variantByName = new Map();
+for (const p of catalog.products) for (const v of p.variants) { if (v.sku) skuByName.set(itemName(p, v), v.sku); variantByName.set(itemName(p, v), v.id); }
 // Invoices in a list only include their first page of lines: fetch the rest so packing slips are never short.
 async function withAllLines(inv) {
   if (inv.lines && inv.lines.has_more) {
@@ -362,7 +366,8 @@ async function sessionItems(s) {
   if (s.line_items && !s.line_items.has_more) return s.line_items.data;
   return listAll((p) => stripe.checkout.sessions.listLineItems(s.id, p), { limit: 100 }, 1000);
 }
-const isWebsiteInvoice = (inv) => inv.metadata && inv.metadata.source === 'website' && inv.status !== 'draft';
+// Invoices replaced by an edited version (see /api/office/order/:id/replace) are hidden; the new one carries on.
+const isWebsiteInvoice = (inv) => inv.metadata && inv.metadata.source === 'website' && inv.status !== 'draft' && !inv.metadata.replaced_by;
 function invoiceToOrder(inv) {
   const office = inv.metadata.channel === 'office';
   const method = { card: 'card', cash: 'cash', transfer: 'bank transfer' }[inv.metadata.paid_method];
@@ -376,7 +381,9 @@ function invoiceToOrder(inv) {
     fulfilment: inv.metadata.fulfilment === 'delivery' ? 'delivery' : 'pickup',
     customer: { name: inv.customer_name || inv.metadata.customer_name || '', email: inv.customer_email, phone: inv.customer_phone || inv.metadata.phone },
     address: inv.metadata.address || '', notes: inv.metadata.notes || '',
-    items: inv.lines && inv.lines.data ? inv.lines.data.map((l) => ({ description: l.description, detail: '', quantity: l.quantity, sku: (l.metadata && l.metadata.sku) || '' })) : null,
+    items: inv.lines && inv.lines.data ? inv.lines.data.map((l) => ({ description: l.description, detail: '', quantity: l.quantity, sku: (l.metadata && l.metadata.sku) || '',
+      unit: l.quantity ? Math.round(l.amount / l.quantity) / 100 : 0, variantId: (l.metadata && l.metadata.variant_id) || null })) : null,
+    kind: 'invoice', editable: inv.status === 'open' ? 'replace' : 'overlay', replaces: inv.metadata.replaces || '',
     cancelled: inv.status === 'void' || inv.status === 'uncollectible',
   };
 }
@@ -466,6 +473,36 @@ app.get('/api/office/customers', async (req, res) => {
   }
 });
 
+async function officeLines(items) {
+// Order lines from the office form: catalogue items (price from the catalogue unless staff override it) or custom items (e.g. delivery fee, special cuts).
+  const raw = Array.isArray(items) ? items.slice(0, 100) : [];
+  const lines = [];
+  for (const it of raw) {
+    const quantity = Math.floor(Number(it.qty));
+    if (!(quantity >= 1 && quantity <= 9999)) return { error: 'Each line needs a quantity between 1 and 9999.' };
+    let description, unit, meta = {};
+    if (it.variantId) {
+      const found = variants.get(String(it.variantId));
+      if (!found) return { error: 'A product on this order is no longer in the catalogue.' };
+      const { product, variant } = found;
+      description = itemName(product, variant);
+      unit = it.price != null && it.price !== '' ? Number(it.price) : unitPrice(variant, quantity, promoFor(product, await activePromotions()));
+      meta = { handle: product.handle, variant_id: variant.id, sku: variant.sku };
+    } else {
+      description = clean(it.description, 200);
+      unit = Number(it.price);
+      if (!description) return { error: 'Custom lines need a description.' };
+    }
+    if (!(unit >= 0 && unit < 1000000)) return { error: `Check the price for “${description}”.` };
+    const note = clean(it.note, 150);
+    if (note) { description = `${description} — NOTE: ${note}`; meta = { ...meta, note }; }
+    lines.push({ description, unit, quantity, meta });
+  }
+  if (!lines.length) return { error: 'Add at least one item.' };
+  if (!lines.some((l) => l.unit > 0)) return { error: 'The order total can’t be $0.' };
+  return { lines };
+}
+
 // Phone / counter orders entered by office staff. Recorded in Stripe as an invoice so they appear on the order desk.
 // payment: 'paid' (paid at the counter), 'later' (pay on pick-up/delivery), 'link' (Stripe emails the customer a payment link)
 app.post('/api/office/orders', async (req, res) => {
@@ -485,30 +522,9 @@ app.post('/api/office/orders', async (req, res) => {
   if (payment === 'paid' && !paidMethod) return res.status(400).json({ error: 'Choose how the customer paid.' });
   if (fulfilment === 'delivery' && !address) return res.status(400).json({ error: 'Please enter the delivery address.' });
 
-  // Lines: catalogue items (price from the catalogue unless staff override it) or custom items (e.g. delivery fee, special cuts).
-  const raw = Array.isArray(b.items) ? b.items.slice(0, 100) : [];
-  const lines = [];
-  for (const it of raw) {
-    const quantity = Math.floor(Number(it.qty));
-    if (!(quantity >= 1 && quantity <= 9999)) return res.status(400).json({ error: 'Each line needs a quantity between 1 and 9999.' });
-    let description, unit, meta = {};
-    if (it.variantId) {
-      const found = variants.get(String(it.variantId));
-      if (!found) return res.status(400).json({ error: 'A product on this order is no longer in the catalogue.' });
-      const { product, variant } = found;
-      description = itemName(product, variant);
-      unit = it.price != null && it.price !== '' ? Number(it.price) : unitPrice(variant, quantity, promoFor(product, await activePromotions()));
-      meta = { handle: product.handle, variant_id: variant.id, sku: variant.sku };
-    } else {
-      description = clean(it.description, 200);
-      unit = Number(it.price);
-      if (!description) return res.status(400).json({ error: 'Custom lines need a description.' });
-    }
-    if (!(unit >= 0 && unit < 1000000)) return res.status(400).json({ error: `Check the price for “${description}”.` });
-    const note = clean(it.note, 150);
-    if (note) { description = `${description} — NOTE: ${note}`; meta = { ...meta, note }; }
-    lines.push({ description, unit, quantity, meta });
-  }
+  const built = await officeLines(b.items);
+  if (built.error) return res.status(400).json({ error: built.error });
+  const { lines } = built;
   if (!lines.length) return res.status(400).json({ error: 'Add at least one item.' });
   if (!lines.some((l) => l.unit > 0)) return res.status(400).json({ error: 'The order total can’t be $0.' });
 
@@ -537,6 +553,51 @@ app.post('/api/office/orders', async (req, res) => {
   } catch (err) {
     console.error('office order error:', err.type, err.code, err.message);
     res.status(500).json({ error: 'Could not create the order in Stripe: ' + (err.message || 'unknown error') });
+  }
+});
+
+// Edit an UNPAID order (pay in person / phone order not yet paid): Stripe can't change a finalised invoice,
+// so a corrected invoice is created for the same customer and the old one is voided and hidden from the desk.
+// Paid orders aren't changed in Stripe; the office saves their edits in Supabase (order_edits).
+app.post('/api/office/order/:id/replace', async (req, res) => {
+  const user = await officeGuard(req, res);
+  if (!user) return;
+  if (!stripe) return res.status(503).json({ error: 'Stripe is not configured.' });
+  const b = req.body || {};
+  try {
+    const old = await stripe.invoices.retrieve(String(req.params.id));
+    if (!isWebsiteInvoice(old)) return res.status(404).json({ error: 'Order not found.' });
+    if (old.status !== 'open') return res.status(409).json({ error: 'This order is already paid or cancelled, so its invoice can’t be replaced. Refresh the order desk.' });
+    const built = await officeLines(b.items);
+    if (built.error) return res.status(400).json({ error: built.error });
+    const fulfilment = b.fulfilment === 'delivery' ? 'delivery' : 'pickup';
+    const address = fulfilment === 'delivery' ? clean(b.address, 300) : '', notes = clean(b.notes, 450);
+    if (fulfilment === 'delivery' && !address) return res.status(400).json({ error: 'Please enter the delivery address.' });
+    const md = old.metadata || {};
+    const howLabel = fulfilment === 'delivery' ? `Delivery to: ${address}` : PICKUP_LABEL;
+    const kind = md.channel === 'office' ? `${md.order_type === 'counter' ? 'Counter' : 'Phone'} order` : 'Website order – PAY IN PERSON';
+    const custom = (old.custom_fields || []).filter((f) => f.name !== 'Fulfilment' && f.name !== 'Replaces');
+    const inv = await stripe.invoices.create({
+      customer: typeof old.customer === 'string' ? old.customer : old.customer.id, currency: 'aud', collection_method: 'send_invoice',
+      days_until_due: 7, auto_advance: false, pending_invoice_items_behavior: 'exclude',
+      description: `${kind} (edited, replaces ${old.number}). ${howLabel}`,
+      custom_fields: [...custom, { name: 'Fulfilment', value: fulfilment === 'delivery' ? 'Delivery' : 'Pick up' }, { name: 'Replaces', value: String(old.number).slice(0, 30) }].slice(0, 4),
+      footer: notes ? `Notes: ${notes}` : undefined,
+      metadata: { ...md, fulfilment, address: address.slice(0, 450), notes, replaces: old.number || old.id, replaces_id: old.id,
+                  edited_by: (user.email || '').slice(0, 100), replaced_by: '' },
+    });
+    for (const l of built.lines) {
+      await stripe.invoiceItems.create({ customer: inv.customer, invoice: inv.id, currency: 'aud', description: l.description,
+        unit_amount_decimal: String(Math.round(l.unit * 100)), quantity: l.quantity, metadata: l.meta });
+    }
+    let final = await stripe.invoices.finalizeInvoice(inv.id, { auto_advance: false });
+    if (md.payment === 'link') final = await stripe.invoices.sendInvoice(final.id);
+    await stripe.invoices.voidInvoice(old.id);
+    await stripe.invoices.update(old.id, { metadata: { replaced_by: final.number || final.id } });
+    res.json({ id: final.id, reference: final.number, total: final.total / 100, oldTotal: old.total / 100, payUrl: md.payment === 'link' ? final.hosted_invoice_url : null });
+  } catch (err) {
+    console.error('replace order error:', err.type, err.code, err.message);
+    res.status(500).json({ error: 'Could not update the order in Stripe: ' + (err.message || 'unknown error') });
   }
 });
 
