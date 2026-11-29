@@ -176,19 +176,49 @@ let enqFilter = 'open', enqSource = '';
 const SOURCE = { website: ['🌐', 'Website'], email: ['✉', 'Email'], gumtree: ['🟢', 'Gumtree'], sms: ['💬', 'Text'], phone: ['📞', 'Phone'] };
 // Reply link: opens the staff member's email with the right address, subject and the customer's message quoted.
 // Gumtree messages go back through Gumtree's relay address, which forwards to the buyer.
-function replyLink(r) {
+// Which of our products an enquiry is about (Gumtree ad titles, contact-form product, subject), matched on key words.
+const MATCH_STOP = new Set('the and for with of in to a an mm thickness resistance uv x z lock sale new by order each per'.split(' '));
+const MATCH_SYN = { alum: 'aluminium', aluminum: 'aluminium', poly: 'polycarbonate', pc: 'polycarbonate', colourbond: 'colorbond', corrugate: 'corrugated', corruagte: 'corrugated', coolroom: 'cool', panels: 'panel', sheets: 'sheet', slats: 'slat', screens: 'screen', awnings: 'awning', posts: 'post', beams: 'beam', gutters: 'gutter', trimdek: 'trimdeck', twin: 'twinwall', gazebo: 'gazebo', gazabo: 'gazebo', galvanised: 'galvanized' };
+const MATCH_GENERIC = new Set('panel sheet roof roofing wall insulated aluminium steel plastic accessories black white grey cream'.split(' '));
+const matchTokens = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, ' ').split(' ').filter((w) => w && !MATCH_STOP.has(w) && !/^\d+$/.test(w)).map((w) => MATCH_SYN[w] || w);
+function matchProduct(text, cat) {
+  const q = new Set(matchTokens(text)); let best = null, bestScore = 0;
+  for (const p of cat.products) {
+    const t = new Set(matchTokens(p.title + ' ' + p.handle.replace(/-/g, ' ')));
+    let score = 0; for (const w of q) if (t.has(w)) score += MATCH_GENERIC.has(w) || w.length <= 3 ? 1 : 2;
+    score -= t.size * 0.05; // prefer the simpler product when equal
+    // Main products before their accessories, unless the customer asks about accessory parts.
+    if (/accessor/i.test(p.title) && !/accessor|joiner|cap|screw|rivet|flashing|bracket|channel|seal|tape|corner|edge|stop|nozzle|elbow/i.test(text)) score -= 1.5;
+    if (/by order/i.test(p.title)) score -= 0.5;
+    if (score > bestScore) { bestScore = score; best = p; }
+  }
+  return bestScore >= 1.5 ? best : null;
+}
+let mailOn = null; // can the website send email (Resend key set)?
+async function mailEnabled() {
+  if (mailOn !== null) return mailOn;
+  try { const s = await Auth.session(); const r = await fetch('/api/office/mail-status', { headers: { Authorization: 'Bearer ' + s.access_token } }); mailOn = r.ok && (await r.json()).enabled; } catch { mailOn = false; }
+  return mailOn;
+}
+function replyLink(r, typed = '') {
   const to = r.reply_to || r.email;
   const subject = r.subject ? (/^re:/i.test(r.subject) ? r.subject : 'Re: ' + r.subject) : 'Your enquiry – Big Hands Building Supplies';
   const quoted = String(r.message).slice(0, 1200).split('\n').map((l) => '> ' + l).join('\n');
-  const body = `Hi ${String(r.name).split(' ')[0]},\n\n\n\nKind regards,\nBig Hands Building Supplies\n1300 242 799\n\n--- ${new Date(r.created_at).toLocaleString('en-AU')} ---\n${quoted}`;
+  const body = `${typed || `Hi ${String(r.name).split(' ')[0]},\n\n`}\n\nKind regards,\nBig Hands Building Supplies\n1300 242 799\n\n--- ${new Date(r.created_at).toLocaleString('en-AU')} ---\n${quoted}`;
   return `mailto:${encodeURIComponent(to).replace(/%40/g, '@')}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
 }
 async function renderEnquiries({ quiet = false } = {}) {
   const tab = document.getElementById('tab'), seq = ++tabSeq;
   if (!quiet) tab.innerHTML = 'Loading…';
-  const { data: rows, error } = await sb.from('enquiries').select('*').order('created_at', { ascending: false }).limit(300);
+  const [{ data: rows, error }, cat, canSend] = await Promise.all([
+    sb.from('enquiries').select('*').order('created_at', { ascending: false }).limit(300), getCatalog(), mailEnabled()]);
   if (seq !== tabSeq) return;
   if (error) { if (!quiet) tab.innerHTML = `<p class="error">${esc(friendlyError(error))}</p>`; return; }
+  const { data: msgRows } = rows.length ? await sb.from('enquiry_messages').select('*').in('enquiry_id', rows.map((r) => r.id)).order('created_at') : { data: [] };
+  const msgs = {};
+  for (const m of msgRows || []) (msgs[m.enquiry_id] = msgs[m.enquiry_id] || []).push(m);
+  const matchFor = (r) => matchProduct([r.product, r.subject && r.subject.replace(/^.*replied to your ad/i, ''), r.source === 'website' ? '' : r.message.slice(0, 200)].filter(Boolean).join(' '), cat);
+  const fmtWhen = (d) => `${fmtDate(d)} ${new Date(d).toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit' })}`;
   const chip = (f, label) => `<a href="#" class="chip ${enqFilter === f ? 'active' : ''}" data-f="${f}">${label}</a>`;
   const open = rows.filter((r) => ['new', 'in_progress', 'quoted'].includes(r.status));
   const sources = [...new Set(rows.map((r) => r.source || 'website'))];
@@ -205,12 +235,20 @@ async function renderEnquiries({ quiet = false } = {}) {
         <div class="meta"><span>${fmtDate(r.created_at)} ${new Date(r.created_at).toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit' })}</span>
           ${r.phone ? `<span>📞 <a href="tel:${esc(r.phone)}">${esc(r.phone)}</a></span>` : ''}${r.source === 'gumtree' ? '<span>✉ via Gumtree</span>' : `<span>✉ <a href="${esc(replyLink(r))}">${esc(r.email)}</a></span>`}
           ${r.suburb ? `<span>📍 ${esc(r.suburb)}</span>` : ''}${r.service ? `<span>🏷 ${esc(r.service)}</span>` : ''}</div>
-        ${r.subject ? `<p style="margin:0 0 4px"><strong>${esc(r.subject)}</strong></p>` : ''}
+        ${(() => { const m = matchFor(r); const pi = m && priceInfo(m);
+          return r.product || m ? `<p class="enq-product">🏷 ${r.product ? `${r.source === 'gumtree' ? 'Gumtree ad' : 'About'}: <strong>${esc(r.product)}</strong>` : 'Looks like:'}${m ? `${r.product ? ' · ' : ' '}on our site: <a href="/product?handle=${encodeURIComponent(m.handle)}" target="_blank" rel="noopener">${esc(m.title)}</a>${pi && !pi.onRequest ? ` (${pi.from ? 'from ' : ''}${money(pi.min)})` : ''}` : ''}</p>` : ''; })()}
+        ${r.subject && r.source !== 'gumtree' ? `<p style="margin:0 0 4px"><strong>${esc(r.subject)}</strong></p>` : ''}
         <p style="white-space:pre-line;margin:0 0 10px">${esc(r.message)}</p>
+        ${(msgs[r.id] || []).map((m) => `<div class="enq-msg ${m.direction}"><div class="muted" style="font-size:12px">${m.direction === 'out' ? `↩ ${m.kind === 'quote' ? 'Quote sent' : 'Reply sent'}${m.sent_by ? ' by ' + esc(m.sent_by) : ''}` : `✉ ${esc(r.name)} wrote`} · ${fmtWhen(m.created_at)}</div><div style="white-space:pre-line">${esc(m.body)}</div></div>`).join('')}
+        <div class="enq-reply"><textarea data-replybox="${r.id}" rows="3" maxlength="6000" placeholder="Write a reply to ${esc(String(r.name).split(' ')[0])}…"></textarea>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:6px">
+            ${canSend ? `<button class="btn" style="padding:8px 14px;font-size:13px" data-send="${r.id}">Send reply</button>` : ''}
+            <a class="btn ${canSend ? 'ghost' : ''}" style="padding:8px 14px;font-size:13px" href="${esc(replyLink(r))}" data-replied="${r.id}">↩ Reply in Outlook</a>
+            ${canSend ? `<span class="muted" style="font-size:12px">Sends from info@${r.source === 'gumtree' ? ' through Gumtree to the buyer' : ''}; a copy lands in the info@ inbox.</span>` : '<span class="muted" style="font-size:12px">Sending straight from the website isn’t switched on yet.</span>'}
+          </div></div>
         <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end">
           <label style="font-size:14px">Status<br><select data-enq="${r.id}">${Object.entries(ENQ).map(([k, v]) => `<option value="${k}" ${k === r.status ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
           <label style="font-size:14px;flex:1;min-width:220px">Staff note<br><input data-note="${r.id}" value="${esc(r.staff_note || '')}" placeholder="e.g. Quoted $1,240 by email 2 Dec – JT" style="width:100%"></label>
-          <a class="btn" style="padding:8px 14px;font-size:13px" href="${esc(replyLink(r))}" data-replied="${r.id}">↩ Reply</a>
           <button class="btn ghost" style="padding:8px 14px;font-size:13px" data-quote="${r.id}">Create quote / order</button>
         </div>
       </div>`).join('') || '<p>Nothing here.</p>';
@@ -223,11 +261,27 @@ async function renderEnquiries({ quiet = false } = {}) {
     document.querySelectorAll('[data-note]').forEach((el) => el.onchange = () => save(+el.dataset.note, { staff_note: el.value.trim() || null }));
     document.querySelectorAll('[data-quote]').forEach((el) => el.onclick = () => {
       const r = rows.find((x) => x.id === +el.dataset.quote);
-      openNewOrder({ name: r.name, phone: r.phone || '', email: r.source === 'gumtree' ? '' : r.email, notes: '' });
+      const m = matchFor(r);
+      openNewOrder({ name: r.name, phone: r.phone || '', email: r.source === 'gumtree' ? '' : r.email, notes: '', enquiry: r, search: m ? m.title : '' });
+    });
+    document.querySelectorAll('[data-send]').forEach((el) => el.onclick = async () => {
+      const r = rows.find((x) => x.id === +el.dataset.send), box = document.querySelector(`[data-replybox="${r.id}"]`);
+      const body = box.value.trim(); if (!body) { box.focus(); return; }
+      el.disabled = true; el.textContent = 'Sending…';
+      try {
+        const s = await Auth.session();
+        const res = await fetch(`/api/office/enquiries/${r.id}/reply`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + s.access_token }, body: JSON.stringify({ body }) });
+        const out = await res.json(); if (!res.ok) throw new Error(out.error || 'Could not send');
+        (msgs[r.id] = msgs[r.id] || []).push(out.message);
+        if (r.status === 'new') r.status = 'in_progress';
+        toast('Reply sent'); updateBadges(); draw();
+      } catch (err) { alert(friendlyError(err)); el.disabled = false; el.textContent = 'Send reply'; }
     });
     // Replying moves a new enquiry to "In progress" so others can see it's being handled.
     document.querySelectorAll('[data-replied]').forEach((el) => el.addEventListener('click', () => {
       const r = rows.find((x) => x.id === +el.dataset.replied);
+      const typed = (document.querySelector(`[data-replybox="${r.id}"]`) || {}).value || '';
+      el.href = replyLink(r, typed.trim());
       if (r.status === 'new') save(r.id, { status: 'in_progress' }).then(draw);
     }));
   };
@@ -816,7 +870,7 @@ async function openNewOrder(prefill = {}) {
         <label class="check"><input type="radio" name="no-pay" value="later" checked> Pays on pick-up / delivery</label>
         <label class="check"><input type="radio" name="no-pay" value="link"> Email the customer a payment link (card, via Stripe)</label></div>
       <div class="full"><p id="no-msg" class="error"></p>
-        <button class="btn" id="no-submit">Create order</button> <button type="button" class="btn ghost" id="no-quote">🖨 Print quote instead</button> <button type="button" class="btn ghost" id="no-cancel">Cancel</button></div>
+        <button class="btn" id="no-submit">Create order</button> <button type="button" class="btn ghost" id="no-quote">🖨 Print quote instead</button> <button type="button" class="btn ghost" id="no-emailquote">✉ Email quote</button> <button type="button" class="btn ghost" id="no-cancel">Cancel</button></div>
     </form></div>`;
   document.body.appendChild(bg);
   const $ = (q) => bg.querySelector(q);
@@ -843,6 +897,10 @@ async function openNewOrder(prefill = {}) {
   if (prefill.email) $('#no-email').value = prefill.email;
   if (prefill.notes) $('#no-notes').value = prefill.notes;
   if (prefill.lines) lines.push(...prefill.lines);
+  if (prefill.enquiry) {
+    const e = prefill.enquiry, info = $('#no-editinfo'); info.hidden = false;
+    info.innerHTML = `For the enquiry from <strong>${esc(e.name)}</strong>${e.product ? ` about <strong>${esc(e.product)}</strong>` : ''}. ${e.source === 'gumtree' ? 'An emailed quote goes to the buyer through Gumtree.' : ''}`;
+  }
   const editing = prefill.edit || null;
   if (editing) setupEdit(editing);
   // Edit mode: load the order's items, address and notes into the form.
@@ -888,6 +946,29 @@ async function openNewOrder(prefill = {}) {
     printQuote({ name: $('#no-name').value.trim(), phone: $('#no-phone').value.trim(), email: $('#no-email').value.trim(),
       delivery, address: fullAddress(), notes: $('#no-notes').value.trim(),
       lines: lines.map((l) => ({ description: l.description, note: (l.note || '').trim(), price: Number(l.price) || 0, qty: Number(l.qty) || 1 })) });
+  };
+  // Email the quote to the customer (from info@, copy to the office); linked to the enquiry if opened from one.
+  $('#no-emailquote').onclick = async () => {
+    const msg = $('#no-msg'); msg.textContent = '';
+    if (!(await mailEnabled())) { msg.textContent = 'Email sending isn’t switched on yet — print the quote and attach it in Outlook for now.'; return; }
+    const e = prefill.enquiry, to = $('#no-email').value.trim() || (e && e.source === 'gumtree' ? e.reply_to || e.email : '');
+    if (!lines.length) { msg.textContent = 'Add at least one item to quote.'; return; }
+    if (!$('#no-name').value.trim()) { msg.textContent = 'Enter the customer’s name.'; return; }
+    if (!to) { msg.textContent = 'Enter the customer’s email address.'; return; }
+    if (lines.some((l) => !(Number(l.price) >= 0) || l.price === '')) { msg.textContent = 'Every line needs a price.'; return; }
+    const btn = $('#no-emailquote'); btn.disabled = true; btn.textContent = 'Sending…';
+    try {
+      const s = await Auth.session();
+      const delivery = bg.querySelector('[name=no-ful]:checked').value === 'delivery';
+      const res = await fetch('/api/office/quote-email', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + s.access_token },
+        body: JSON.stringify({ to, name: $('#no-name').value.trim(), phone: $('#no-phone').value.trim(), delivery, address: fullAddress(), notes: $('#no-notes').value.trim(),
+          enquiryId: e ? e.id : null, lines: lines.map((l) => ({ description: l.description, note: (l.note || '').trim(), price: Number(l.price) || 0, qty: Number(l.qty) || 1 })) }) });
+      const out = await res.json(); if (!res.ok) throw new Error(out.error || 'Could not send the quote');
+      bg.querySelector('.modal').innerHTML = `<h2 style="margin-top:0">Quote ${esc(out.ref)} emailed ✅</h2><p>Sent to ${esc(e && e.source === 'gumtree' ? e.name + ' (through Gumtree)' : out.to)} — total <strong>${money(out.total)}</strong> inc GST. A copy is in the info@ inbox.</p>
+        <p style="display:flex;gap:10px;flex-wrap:wrap;margin-top:16px"><button class="btn ghost" id="no-done">Done</button></p>`;
+      bg.querySelector('#no-done').onclick = close;
+      if (currentTab === 'enquiries') renderEnquiries({ quiet: true });
+    } catch (err) { msg.textContent = friendlyError(err); btn.disabled = false; btn.textContent = '✉ Email quote'; }
   };
   let orderType = 'phone';
   bg.querySelectorAll('#no-type [data-type]').forEach((c) => c.onclick = (e) => {
@@ -971,6 +1052,7 @@ async function openNewOrder(prefill = {}) {
     });
   };
   drawLines();
+  if (prefill.search) { $('#no-search').value = prefill.search; $('#no-search').oninput(); }
 
   $('#no-form').onsubmit = async (e) => {
     e.preventDefault();

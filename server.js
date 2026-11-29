@@ -2,6 +2,7 @@ const express = require('express');
 const path = require('path');
 const { catalog, unitPrice } = require('./lib/catalog');
 const { activePromotions, promoFor } = require('./lib/promotions');
+const mailer = require('./lib/mailer');
 const delivery = require('./lib/delivery');
 
 const PORT = process.env.PORT || 3000;
@@ -649,6 +650,83 @@ app.post('/api/office/order/:id/replace', async (req, res) => {
   } catch (err) {
     console.error('replace order error:', err.type, err.code, err.message);
     res.status(500).json({ error: 'Could not update the order in Stripe: ' + (err.message || 'unknown error') });
+  }
+});
+
+// ---------- Email from the office dashboard (enquiry replies, quotes) ----------
+// Supabase calls made as the logged-in staff member, so the database's own rules apply.
+async function sbAsUser(req, pathAndQuery, opts = {}) {
+  const token = (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+  const r = await fetch(`${SUPABASE_URL}/rest/v1/${pathAndQuery}`, { ...opts,
+    headers: { apikey: SUPABASE_KEY, Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', Prefer: 'return=representation', ...(opts.headers || {}) } });
+  const data = await r.json().catch(() => null);
+  if (!r.ok) throw new Error((data && data.message) || `Database error (${r.status})`);
+  return data;
+}
+const fmtSydney = (d) => new Date(d).toLocaleString('en-AU', { timeZone: 'Australia/Sydney', day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' });
+
+app.get('/api/office/mail-status', async (req, res) => {
+  if (!(await officeGuard(req, res))) return;
+  res.json({ enabled: mailer.enabled() });
+});
+
+// Reply to an enquiry by email, straight from the Enquiries tab.
+app.post('/api/office/enquiries/:id/reply', async (req, res) => {
+  const user = await officeGuard(req, res);
+  if (!user) return;
+  const body = String((req.body && req.body.body) || '').replace(/\r/g, '').trim().slice(0, 6000);
+  if (body.length < 2) return res.status(400).json({ error: 'Write a reply first.' });
+  if (!mailer.enabled()) return res.status(503).json({ error: 'Email sending isn’t switched on yet — use “Reply in Outlook” for now.' });
+  try {
+    const [enq] = await sbAsUser(req, `enquiries?id=eq.${Number(req.params.id)}&select=*`);
+    if (!enq) return res.status(404).json({ error: 'Enquiry not found.' });
+    const to = enq.reply_to || enq.email;
+    const subject = enq.subject ? (/^re:/i.test(enq.subject) ? enq.subject : 'Re: ' + enq.subject) : 'Re: Your enquiry – Big Hands Building Supplies';
+    const { text, html } = mailer.replyEmail({ body, original: enq.message, when: fmtSydney(enq.created_at) });
+    await mailer.send({ to, subject, text, html });
+    const [msg] = await sbAsUser(req, 'enquiry_messages', { method: 'POST', body: JSON.stringify({ enquiry_id: enq.id, direction: 'out', body }) });
+    if (enq.status === 'new') await sbAsUser(req, `enquiries?id=eq.${enq.id}`, { method: 'PATCH', body: JSON.stringify({ status: 'in_progress', updated_at: new Date().toISOString() }) });
+    res.json({ ok: true, message: msg, to });
+  } catch (err) {
+    console.error('enquiry reply error:', err.message);
+    res.status(500).json({ error: 'Could not send the reply: ' + err.message });
+  }
+});
+
+// Email a quote from the order form (optionally linked to an enquiry, which then shows "Quote sent").
+app.post('/api/office/quote-email', async (req, res) => {
+  const user = await officeGuard(req, res);
+  if (!user) return;
+  if (!mailer.enabled()) return res.status(503).json({ error: 'Email sending isn’t switched on yet — print the quote instead.' });
+  const b = req.body || {};
+  const to = clean(b.to, 200).toLowerCase(), name = clean(b.name, 100);
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(to)) return res.status(400).json({ error: 'Enter the customer’s email address.' });
+  if (!name) return res.status(400).json({ error: 'Enter the customer’s name.' });
+  const lines = (Array.isArray(b.lines) ? b.lines.slice(0, 100) : []).map((l) => ({
+    description: clean(l.description, 200), note: clean(l.note, 150), price: Number(l.price), qty: Math.floor(Number(l.qty)) }));
+  if (!lines.length || lines.some((l) => !l.description || !(l.price >= 0 && l.price < 1e6) || !(l.qty >= 1 && l.qty <= 9999)))
+    return res.status(400).json({ error: 'Check the quote lines (each needs a description, price and quantity).' });
+  const ref = 'Q' + new Date().toLocaleDateString('en-CA', { timeZone: 'Australia/Sydney' }).slice(2).replace(/-/g, '') + '-' + String(Math.floor(Math.random() * 900) + 100);
+  try {
+    const q = mailer.quoteEmail({ ref, name, phone: clean(b.phone, 40), delivery: !!b.delivery, address: clean(b.address, 300), notes: clean(b.notes, 450), lines,
+      message: String(b.message || '').replace(/\r/g, '').trim().slice(0, 3000) });
+    const enquiryId = Number(b.enquiryId) || null;
+    let subject = `Quote ${ref} – Big Hands Building Supplies`, sendTo = to;
+    if (enquiryId) {
+      const [enq] = await sbAsUser(req, `enquiries?id=eq.${enquiryId}&select=*`);
+      // Gumtree buyers are reached through Gumtree's relay address; keep their thread's subject so it lands in the same conversation.
+      if (enq && enq.source === 'gumtree') { sendTo = enq.reply_to || enq.email; subject = enq.subject ? 'Re: ' + enq.subject.replace(/^re:\s*/i, '') : subject; }
+    }
+    await mailer.send({ to: sendTo, subject, text: q.text, html: q.html });
+    if (enquiryId) {
+      await sbAsUser(req, 'enquiry_messages', { method: 'POST', body: JSON.stringify({ enquiry_id: enquiryId, direction: 'out', kind: 'quote',
+        body: `Quote ${ref} emailed: ${lines.length} line${lines.length === 1 ? '' : 's'}, total ${'$' + q.totalInc.toFixed(2)} inc GST.` }) });
+      await sbAsUser(req, `enquiries?id=eq.${enquiryId}`, { method: 'PATCH', body: JSON.stringify({ status: 'quoted', updated_at: new Date().toISOString() }) });
+    }
+    res.json({ ok: true, ref, total: q.totalInc, to: sendTo });
+  } catch (err) {
+    console.error('quote email error:', err.message);
+    res.status(500).json({ error: 'Could not email the quote: ' + err.message });
   }
 });
 
