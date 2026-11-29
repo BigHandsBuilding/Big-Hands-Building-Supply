@@ -166,3 +166,38 @@ document.addEventListener('DOMContentLoaded', renderChrome);
 
 // Opening hours as a small table (contact page, policies).
 const hoursHtml = () => `<table class="hours">${SITE.hours.map(([d, h]) => `<tr><td>${d}</td><td>${h}</td></tr>`).join('')}</table>`;
+
+/* ---------- Product search ---------- */
+// Word-by-word search that understands common trade spellings (colourbond, trimdek, alum, pc, galv…).
+// Every word must match somewhere (title, options, description or category); title matches rank first.
+// If nothing matches every word, the closest matches are returned instead (exact: false).
+const SEARCH_SYN = {
+  colourbond: ['colorbond'], colorbond: ['colorbond'], trimdek: ['trimdeck'], trimdeck: ['trimdeck'], corro: ['corrugated'], corrugate: ['corrugated'],
+  alum: ['aluminium'], ali: ['aluminium'], aluminum: ['aluminium'], poly: ['polycarbonate'], polycarb: ['polycarbonate'], pc: ['polycarbonate'],
+  multiwall: ['twinwall'], twin: ['twinwall'], galv: ['galvanised', 'galvanized'], galvanised: ['galvanised', 'galvanized'], galvanized: ['galvanised', 'galvanized'],
+  gazebo: ['gazebo', 'gazabo'], silicon: ['silicone'], gray: ['grey'], color: ['colour', 'color'], colour: ['colour', 'color'], sandwich: ['insulated'],
+  downpipe: ['downpipe', 'down pipe'], guttering: ['gutter'], louvre: ['louver', 'slat'], louver: ['slat'], fencing: ['fence'], insulation: ['insulated'],
+  wpc: ['wpc', 'composite'], composite: ['composite'], coolroom: ['cool room', 'coolroom'], screws: ['screw'],
+};
+function searchProducts(products, query) {
+  const words = String(query).toLowerCase().replace(/[^a-z0-9.\s]+/g, ' ').split(/\s+/).filter((w) => w.length > 1 || /\d/.test(w));
+  if (!words.length) return { list: products, exact: true };
+  const alts = words.map((w) => {
+    const base = w.length > 3 && w.endsWith('s') && !w.endsWith('ss') ? w.slice(0, -1) : w;
+    return [...new Set([w, base, ...(SEARCH_SYN[w] || []), ...(SEARCH_SYN[base] || [])])];
+  });
+  const scored = products.map((p) => {
+    const title = p.title.toLowerCase(), opts = p.variants.map((v) => v.title).join(' ').toLowerCase();
+    const rest = (p.summary + ' ' + p.categories.join(' ').replace(/-/g, ' ')).toLowerCase();
+    let hits = 0, score = 0;
+    for (const a of alts) {
+      const s = a.some((x) => title.includes(x)) ? 3 : a.some((x) => opts.includes(x)) ? 2 : a.some((x) => rest.includes(x)) ? 1 : 0;
+      if (s) { hits++; score += s; }
+    }
+    return { p, hits, score };
+  });
+  const all = scored.filter((x) => x.hits === alts.length).sort((a, b) => b.score - a.score);
+  if (all.length) return { list: all.map((x) => x.p), exact: true };
+  const near = scored.filter((x) => x.hits > 0).sort((a, b) => b.hits - a.hits || b.score - a.score);
+  return { list: near.map((x) => x.p), exact: false };
+}

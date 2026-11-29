@@ -47,8 +47,9 @@ getCatalog().then((cat) => {
     document.getElementById('chips').innerHTML = [{ handle: parent.handle, title: 'All ' + parent.title }, ...parent.children]
       .map((c) => `<a class="chip ${c.handle === handle ? 'active' : ''}" href="/shop?cat=${c.handle}">${esc(c.title)}</a>`).join('');
 
-  const base = cat.products.filter((p) => (!handle || p.categories.includes(handle)) &&
-    (!q || (p.title + ' ' + p.summary + ' ' + p.variants.map((v) => v.title).join(' ')).toLowerCase().includes(q)));
+  const found = searchProducts(cat.products.filter((p) => !handle || p.categories.includes(handle)), q);
+  const base = found.list;
+  if (q && !found.exact && base.length) document.getElementById('subtitle').textContent = 'No exact match — here are the closest products. Can’t find it? Call 1300 242 799 or ask us for a quote.';
   const sortEl = document.getElementById('sort');
   function render() {
     let list = [...base];
