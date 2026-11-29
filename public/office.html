@@ -172,7 +172,17 @@ async function renderOrders({ quiet = false } = {}) {
 
 /* ================= Enquiries ================= */
 const ENQ = { new: 'New', in_progress: 'In progress', quoted: 'Quoted', won: 'Won', closed: 'Closed' };
-let enqFilter = 'open';
+let enqFilter = 'open', enqSource = '';
+const SOURCE = { website: ['🌐', 'Website'], email: ['✉', 'Email'], gumtree: ['🟢', 'Gumtree'], sms: ['💬', 'Text'], phone: ['📞', 'Phone'] };
+// Reply link: opens the staff member's email with the right address, subject and the customer's message quoted.
+// Gumtree messages go back through Gumtree's relay address, which forwards to the buyer.
+function replyLink(r) {
+  const to = r.reply_to || r.email;
+  const subject = r.subject ? (/^re:/i.test(r.subject) ? r.subject : 'Re: ' + r.subject) : 'Your enquiry – Big Hands Building Supplies';
+  const quoted = String(r.message).slice(0, 1200).split('\n').map((l) => '> ' + l).join('\n');
+  const body = `Hi ${String(r.name).split(' ')[0]},\n\n\n\nKind regards,\nBig Hands Building Supplies\n1300 242 799\n\n--- ${new Date(r.created_at).toLocaleString('en-AU')} ---\n${quoted}`;
+  return `mailto:${encodeURIComponent(to).replace(/%40/g, '@')}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+}
 async function renderEnquiries({ quiet = false } = {}) {
   const tab = document.getElementById('tab'), seq = ++tabSeq;
   if (!quiet) tab.innerHTML = 'Loading…';
@@ -181,20 +191,26 @@ async function renderEnquiries({ quiet = false } = {}) {
   if (error) { if (!quiet) tab.innerHTML = `<p class="error">${esc(friendlyError(error))}</p>`; return; }
   const chip = (f, label) => `<a href="#" class="chip ${enqFilter === f ? 'active' : ''}" data-f="${f}">${label}</a>`;
   const open = rows.filter((r) => ['new', 'in_progress', 'quoted'].includes(r.status));
-  tab.innerHTML = `<div class="chips" id="e-filter">${chip('open', `Open (${open.length})`)}${chip('new', 'New')}${chip('done', 'Won / closed')}${chip('all', 'All')}</div><div id="e-list"></div>
-    <p class="muted">Quote requests from the Contact page land here. Reply by phone or email, then update the status so everyone can see where it’s up to.</p>`;
+  const sources = [...new Set(rows.map((r) => r.source || 'website'))];
+  const schip = (f, label) => `<a href="#" class="chip ${enqSource === f ? 'active' : ''}" data-s="${f}">${label}</a>`;
+  tab.innerHTML = `<div class="chips" id="e-filter">${chip('open', `Open (${open.length})`)}${chip('new', 'New')}${chip('done', 'Won / closed')}${chip('all', 'All')}</div>
+    ${sources.length > 1 ? `<div class="chips" id="e-source">${schip('', 'Every source')}${sources.map((x) => schip(x, (SOURCE[x] || ['', x]).join(' '))).join('')}</div>` : ''}<div id="e-list"></div>
+    <p class="muted">Enquiries from the website’s Contact page, plus emails and Gumtree messages to info@ (brought in automatically several times a day). Click <strong>Reply</strong> to answer by email (Gumtree replies reach the buyer through Gumtree), then update the status so everyone can see where it’s up to.</p>`;
   const draw = () => {
-    const list = rows.filter((r) => enqFilter === 'all' || (enqFilter === 'open' ? open.includes(r) : enqFilter === 'new' ? r.status === 'new' : ['won', 'closed'].includes(r.status)));
+    const list = rows.filter((r) => (!enqSource || (r.source || 'website') === enqSource) &&
+      (enqFilter === 'all' || (enqFilter === 'open' ? open.includes(r) : enqFilter === 'new' ? r.status === 'new' : ['won', 'closed'].includes(r.status))));
     document.getElementById('e-list').innerHTML = list.map((r) => `
       <div class="list-card"${r.status === 'new' ? ' style="border-left:4px solid #f2a900"' : ''}>
-        <h3>${esc(r.name)} <span class="status ${r.status === 'new' ? 'due' : r.status === 'won' ? 'paid' : r.status === 'closed' ? 'closed' : 'open'}">${ENQ[r.status]}</span></h3>
+        <h3>${esc(r.name)} <span class="muted" style="font-size:13px;font-weight:600">${(SOURCE[r.source] || SOURCE.website).join(' ')}</span> <span class="status ${r.status === 'new' ? 'due' : r.status === 'won' ? 'paid' : r.status === 'closed' ? 'closed' : 'open'}">${ENQ[r.status]}</span></h3>
         <div class="meta"><span>${fmtDate(r.created_at)} ${new Date(r.created_at).toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit' })}</span>
-          ${r.phone ? `<span>📞 <a href="tel:${esc(r.phone)}">${esc(r.phone)}</a></span>` : ''}<span>✉ <a href="mailto:${esc(r.email)}?subject=${encodeURIComponent('Your quote request – Big Hands Building Supplies')}">${esc(r.email)}</a></span>
+          ${r.phone ? `<span>📞 <a href="tel:${esc(r.phone)}">${esc(r.phone)}</a></span>` : ''}${r.source === 'gumtree' ? '<span>✉ via Gumtree</span>' : `<span>✉ <a href="${esc(replyLink(r))}">${esc(r.email)}</a></span>`}
           ${r.suburb ? `<span>📍 ${esc(r.suburb)}</span>` : ''}${r.service ? `<span>🏷 ${esc(r.service)}</span>` : ''}</div>
+        ${r.subject ? `<p style="margin:0 0 4px"><strong>${esc(r.subject)}</strong></p>` : ''}
         <p style="white-space:pre-line;margin:0 0 10px">${esc(r.message)}</p>
         <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end">
           <label style="font-size:14px">Status<br><select data-enq="${r.id}">${Object.entries(ENQ).map(([k, v]) => `<option value="${k}" ${k === r.status ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
           <label style="font-size:14px;flex:1;min-width:220px">Staff note<br><input data-note="${r.id}" value="${esc(r.staff_note || '')}" placeholder="e.g. Quoted $1,240 by email 2 Dec – JT" style="width:100%"></label>
+          <a class="btn" style="padding:8px 14px;font-size:13px" href="${esc(replyLink(r))}" data-replied="${r.id}">↩ Reply</a>
           <button class="btn ghost" style="padding:8px 14px;font-size:13px" data-quote="${r.id}">Create quote / order</button>
         </div>
       </div>`).join('') || '<p>Nothing here.</p>';
@@ -207,12 +223,21 @@ async function renderEnquiries({ quiet = false } = {}) {
     document.querySelectorAll('[data-note]').forEach((el) => el.onchange = () => save(+el.dataset.note, { staff_note: el.value.trim() || null }));
     document.querySelectorAll('[data-quote]').forEach((el) => el.onclick = () => {
       const r = rows.find((x) => x.id === +el.dataset.quote);
-      openNewOrder({ name: r.name, phone: r.phone || '', email: r.email, notes: '' });
+      openNewOrder({ name: r.name, phone: r.phone || '', email: r.source === 'gumtree' ? '' : r.email, notes: '' });
     });
+    // Replying moves a new enquiry to "In progress" so others can see it's being handled.
+    document.querySelectorAll('[data-replied]').forEach((el) => el.addEventListener('click', () => {
+      const r = rows.find((x) => x.id === +el.dataset.replied);
+      if (r.status === 'new') save(r.id, { status: 'in_progress' }).then(draw);
+    }));
   };
   document.querySelectorAll('#e-filter [data-f]').forEach((c) => c.onclick = (e) => {
     e.preventDefault(); enqFilter = c.dataset.f;
     document.querySelectorAll('#e-filter .chip').forEach((x) => x.classList.toggle('active', x === c)); draw();
+  });
+  document.querySelectorAll('#e-source [data-s]').forEach((c) => c.onclick = (e) => {
+    e.preventDefault(); enqSource = c.dataset.s;
+    document.querySelectorAll('#e-source .chip').forEach((x) => x.classList.toggle('active', x === c)); draw();
   });
   draw();
 }
