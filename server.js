@@ -32,6 +32,33 @@ app.get('/api/catalog', async (req, res) => {
   res.json({ categories: catalog.categories, products: catalog.products, promotions });
 });
 
+// Product pages: the page is filled in by the browser, so the server adds the product's title, description,
+// price and stock for search engines and link previews (schema.org Product data).
+const productTemplate = require('fs').readFileSync(path.join(__dirname, 'views/product.html'), 'utf8');
+const htmlEsc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+app.get('/product', async (req, res) => {
+  const p = catalog.products.find((x) => x.handle === String(req.query.handle || ''));
+  res.set('Cache-Control', 'public, max-age=60, s-maxage=300, stale-while-revalidate=600');
+  if (!p) return res.status(404).type('html').send(productTemplate.replace('<title>Product – Big Hands Building Supply</title>', '<title>Product not found – Big Hands Building Supply</title><meta name="robots" content="noindex">'));
+  const b = siteBase(req), url = `${b}/product?handle=${encodeURIComponent(p.handle)}`;
+  const sum = p.summary || '';
+  const long = sum.length >= 80 ? sum : `${p.title}${sum ? ' – ' + sum.replace(/[.\s]+$/, '') : ''}. Buy online from Big Hands Building Supplies in Auburn NSW: pick up or delivery across Sydney.`;
+  const desc = long.length > 158 ? long.slice(0, 157).replace(/\s+\S*$/, '') + '…' : long;
+  const img = p.images[0] ? (p.images[0].startsWith('http') ? p.images[0] : b + p.images[0]) : '';
+  const promo = promoFor(p, await activePromotions());
+  const priced = p.variants.filter((v) => v.price > 0).map((v) => unitPrice(v, 1, promo));
+  const ld = { '@context': 'https://schema.org', '@type': 'Product', name: p.title, description: desc, url,
+    ...(img ? { image: p.images.slice(0, 5).map((i) => (i.startsWith('http') ? i : b + i)) } : {}),
+    brand: { '@type': 'Brand', name: 'Big Hands Building Supplies' },
+    ...(priced.length ? { offers: { '@type': 'AggregateOffer', priceCurrency: 'AUD', lowPrice: Math.min(...priced).toFixed(2), highPrice: Math.max(...priced).toFixed(2),
+      offerCount: priced.length, availability: p.variants.some((v) => v.available && v.price > 0) ? 'https://schema.org/InStock' : 'https://schema.org/OutOfStock' } } : {}) };
+  const head = `<title>${htmlEsc(p.title)} – Big Hands Building Supply</title>
+<meta name="description" content="${htmlEsc(desc)}"><link rel="canonical" href="${htmlEsc(url)}">
+<meta property="og:type" content="product"><meta property="og:title" content="${htmlEsc(p.title)}"><meta property="og:description" content="${htmlEsc(desc)}"><meta property="og:url" content="${htmlEsc(url)}">${img ? `<meta property="og:image" content="${htmlEsc(img)}">` : ''}
+<script type="application/ld+json">${JSON.stringify(ld).replace(/</g, '\\u003c')}</script>`;
+  res.type('html').send(productTemplate.replace('<title>Product – Big Hands Building Supply</title>', head));
+});
+
 // Search engines: robots.txt and a sitemap of every page, category and product.
 const siteBase = (req) => `https://${req.headers['x-forwarded-host'] || req.headers.host}`;
 app.get('/robots.txt', (req, res) => res.type('text/plain').send(
