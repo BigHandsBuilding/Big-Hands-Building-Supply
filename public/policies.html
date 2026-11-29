@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Delivery, Returns &amp; Policies – Big Hands Building Supply</title>
+<meta name="description" content="Big Hands Building Supplies delivery fees and policy, pick-up and storage, returns policy and advice disclaimer.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Karla:wght@400;600&family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/styles.css"><script src="/app.js"></script>
+</head><body>
+<div class="page-head"><div class="wrap">
+  <div class="crumbs"><a href="/">Home</a> / Policies</div>
+  <h1>Delivery, returns &amp; policies</h1>
+  <p class="muted" style="margin:0"><a href="#delivery">Delivery</a> · <a href="#pickup">Pick-up &amp; storage</a> · <a href="#returns">Returns</a> · <a href="#advice">Advice disclaimer</a></p>
+</div></div>
+<section><div class="wrap desc" style="max-width:860px;border:0;margin:0;padding:0">
+
+  <h2 id="delivery" class="guide-section">Delivery</h2>
+  <p>We deliver from our Auburn warehouse. Prices include GST. Enter your postcode in the cart to see the exact fee for your order.</p>
+  <div class="table-scroll"><table class="parts" id="fees"><tr><td>Loading delivery fees…</td></tr></table></div>
+  <ul id="fee-notes"></ul>
+  <h3>Delivery policy</h3>
+  <ol>
+    <li><strong>Scheduling:</strong> once payment is received, delivery is scheduled within 2 business days.</li>
+    <li><strong>Notification:</strong> we send a delivery notice the day before.</li>
+    <li><strong>On-site assistance:</strong> please make sure someone is on site to help unload.</li>
+    <li><strong>Extra labour:</strong> if you need us to bring someone to help unload, tell our office beforehand — labour costs apply.</li>
+    <li><strong>Delayed unloading:</strong> delays of more than 30 minutes may incur a $100 charge.</li>
+    <li><strong>No one on site:</strong> the driver will return the goods, and a second delivery is charged.</li>
+    <li><strong>Changes:</strong> to change a delivery date or address, contact our office at least 48 hours before the scheduled delivery.</li>
+    <li><strong>Rural deliveries:</strong> the site must be reachable on a hard-surface road with mobile phone signal. We can’t deliver on muddy or unsealed tracks.</li>
+  </ol>
+
+  <h2 id="pickup" class="guide-section">Pick-up &amp; storage</h2>
+  <ul>
+    <li>Collect from our warehouse at <strong>60-68 Hampstead Road, Auburn</strong> any time during opening hours. We’re closed on public holidays.</li>
+    <li>We’ll let you know when your order is ready. Please bring your order number.</li>
+    <li>A <strong>$100 storage charge</strong> may apply if an order isn’t collected within 7 days of being ready.</li>
+  </ul>
+
+  <h2 id="returns" class="guide-section">Returns policy</h2>
+  <p>We accept refunds and exchanges <strong>within 7 days</strong> of purchase when items are:</p>
+  <ul>
+    <li>unused, in their original packaging and in resaleable condition, and</li>
+    <li>returned with a valid receipt or tax invoice.</li>
+  </ul>
+  <p>Our storeman will check the returned items and give you a return slip — please bring it to the front office for your refund.</p>
+  <p><strong>We can’t accept returns for:</strong></p>
+  <ul>
+    <li>change-of-mind returns on commercial quantities;</li>
+    <li>custom-made products and items cut to size;</li>
+    <li>EPS roof panels — please make sure your order has been calculated correctly.</li>
+  </ul>
+  <p class="muted">This policy doesn’t limit your rights under the Australian Consumer Law, including for faulty goods.</p>
+
+  <h2 id="advice" class="guide-section">Advice disclaimer</h2>
+  <p>We don’t take responsibility for the accuracy of calculations of the materials you may need. All calculations are based on the information you provide. Our advice on suitable materials is general guidance only and isn’t a substitute for professional consultation — we don’t provide engineering or consulting services.</p>
+  <p>For detailed or project-specific requirements, we strongly recommend consulting a qualified engineer or professional. It’s your responsibility to review the material list and make sure the items suit your construction needs. See our <a href="/installation-guides">installation guides</a> for installation information.</p>
+  <p>By using our services, you agree we’re not liable for decisions made based on the advice or information provided.</p>
+  <p>Questions? Call <a href="tel:1300242799">1300 242 799</a>.</p>
+</div></section>
+<script>
+fetch('/api/delivery-rules').then((r) => r.json()).then((d) => {
+  document.getElementById('fees').innerHTML = `<thead><tr><th>Distance from Auburn</th><th>Most orders</th><th>Decking</th><th>Panels, polycarbonate or twinwall ${d.longMinM} m+</th></tr></thead><tbody>
+    ${d.zones.map((z) => `<tr><td>${esc(z.name)}</td><td>${money(z.normal)}</td><td>${money(z.decking)}</td><td>${money(z.long)}</td></tr>`).join('')}
+    <tr><td>Over ${d.zones[d.zones.length - 1].maxKm} km</td><td colspan="3">${money(d.perKm)} per km${d.roundTrip ? ' × 2 (return trip)' : ''} — confirmed by our office</td></tr></tbody>`;
+  document.getElementById('fee-notes').innerHTML = `
+    <li>North and west areas (${d.northWestRegions.map(esc).join(', ')}): add ${money(d.northWestExtra)}.</li>
+    <li>Large loads and crane-truck deliveries are quoted separately.</li>
+    <li>If your order mixes product types, the highest applicable rate applies.</li>`;
+}).catch(() => { document.getElementById('fees').innerHTML = '<tr><td>Call 1300 242 799 for delivery prices.</td></tr>'; });
+</script>
+</body></html>

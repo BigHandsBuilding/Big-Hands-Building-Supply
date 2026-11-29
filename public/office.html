@@ -117,9 +117,9 @@ async function renderOrders({ quiet = false } = {}) {
       const finalState = o.fulfilment === 'delivery' ? 'delivered' : 'collected';
       const isNew = seenBefore && o.created > seenBefore;
       return `<tr${isNew ? ' style="background:#fff6dc"' : ''}>
-        <td><strong>#${esc(o.reference)}</strong>${isNew ? ' <span class="status due">New</span>' : ''}<br><span class="muted">${fmtDate(o.created * 1000)}${o.origin && o.origin !== 'Website' ? ' · ' + esc(o.origin) : ''}</span><br>${money(o.total)}<br><span class="status ${o.paid ? 'paid' : 'unpaid'}">${esc(o.payment)}</span>${o.payUrl ? `<br><a href="#" data-copy="${esc(o.payUrl)}" style="font-size:12px">Copy payment link</a>` : ''}</td>
+        <td><strong>#${esc(o.reference)}</strong>${isNew ? ' <span class="status due">New</span>' : ''}${o.warning ? `<br><span class="error" style="font-size:12px">⚠ ${esc(o.warning)}</span>` : ''}<br><span class="muted">${fmtDate(o.created * 1000)}${o.origin && o.origin !== 'Website' ? ' · ' + esc(o.origin) : ''}</span><br>${money(o.total)}<br><span class="status ${o.paid ? 'paid' : 'unpaid'}">${esc(o.payment)}</span>${o.payUrl ? `<br><a href="#" data-copy="${esc(o.payUrl)}" style="font-size:12px">Copy payment link</a>` : ''}</td>
         <td>${esc(o.customer.name)}<br>${o.customer.phone ? `<a href="tel:${esc(o.customer.phone)}">${esc(o.customer.phone)}</a><br>` : ''}<span class="muted">${esc(o.customer.email || '')}</span></td>
-        <td>${o.items.slice(0, 4).map((i) => `${i.quantity} × ${esc(i.description)}`).join('<br>')}${o.items.length > 4 ? `<br><span class="muted">+ ${o.items.length - 4} more</span>` : ''}<br><span class="muted">${count} item${count === 1 ? '' : 's'}</span>${o.notes ? `<br><em>“${esc(o.notes)}”</em>` : ''}</td>
+        <td>${o.items.slice(0, 4).map((i) => `${i.quantity} × ${itemHtml(i.description)}`).join('<br>')}${o.items.length > 4 ? `<br><span class="muted">+ ${o.items.length - 4} more</span>` : ''}<br><span class="muted">${count} item${count === 1 ? '' : 's'}</span>${o.notes ? `<br><em>“${esc(o.notes)}”</em>` : ''}</td>
         <td>${o.fulfilment === 'delivery'
           ? `<strong>🚚 Delivery</strong><br><span class="muted">${esc(o.address || 'Address not given')}</span><br><label class="muted" style="font-size:12px">Delivery date<br><input type="date" data-date="${o.id}" value="${esc(ddate(o) || '')}"></label>`
           : '<strong>🏬 Pick up</strong><br><span class="muted">Auburn store</span>'}</td>
@@ -198,24 +198,39 @@ async function saveStatus(orderId, changes) {
   statusById[orderId] = data; toast('Saved');
 }
 
+// An item description may carry a staff note: "Product – options — NOTE: cut to 2 × 3.0m".
+const splitNote = (d) => { const i = String(d).indexOf(' — NOTE: '); return i < 0 ? [String(d), ''] : [String(d).slice(0, i), String(d).slice(i + 9)]; };
+const itemHtml = (d) => { const [t, n] = splitNote(d); return esc(t) + (n ? `<br><strong>Note: ${esc(n)}</strong>` : ''); };
+
+// Packing slip laid out like the MYOB packing slips the warehouse already uses.
 function packingList(o) {
   const delivery = o.fulfilment === 'delivery';
-  return `<div class="packing">
+  const d = (x) => new Date(x).toLocaleDateString('en-AU', { day: '2-digit', month: '2-digit', year: 'numeric' });
+  const shipDate = delivery && ddate(o) ? d(ddate(o) + 'T00:00') : '';
+  const terms = o.paid ? 'Prepaid' : o.payUrl ? 'Payment link sent' : delivery ? 'Pay on delivery' : 'Pay on pick-up';
+  const items = o.items || [];
+  const totalItems = items.filter((i) => !/^Delivery – /.test(i.description)).reduce((n, i) => n + (Number(i.quantity) || 0), 0);
+  return `<div class="packing slip">
     <div class="pk-head">
-      <div><img src="/img/logo.png" alt="" style="height:56px"><div style="font-size:12px">60-68 Hampstead Road, Auburn NSW 2144 · 1300 242 799</div></div>
-      <div style="text-align:right"><div class="pk-title">PACKING LIST</div><div class="pk-ref">Order #${esc(o.reference)}</div><div>Ordered ${fmtDate(o.created * 1000)}</div></div>
+      <div style="display:flex;gap:14px;align-items:center"><img src="/img/logo.png" alt="" style="height:64px">
+        <div><div class="slip-co">Bighands Building Supply Australia Pty Ltd</div><div>60-68 Hampstead Road, Auburn NSW 2144</div><div>www.bighandsbuildingsupplies.com.au</div><div>A.B.N. 36 617 480 396</div></div></div>
+      <div style="text-align:right"><div class="pk-title">Packing Slip</div><div class="pk-ref">Order No.: ${esc(o.reference)}</div>${o.origin && o.origin !== 'Website' ? `<div>${esc(o.origin)}</div>` : '<div>Website order</div>'}</div>
     </div>
-    <div class="pk-mode">${delivery ? `DELIVERY${ddate(o) ? ' – ' + fmtDate(ddate(o) + 'T00:00') : ' – date to be confirmed'}` : 'CUSTOMER PICK-UP'}</div>
-    <table class="pk-info"><tr>
-      <td><strong>Customer</strong><br>${esc(o.customer.name)}<br>${esc(o.customer.phone || '')}<br>${esc(o.customer.email || '')}</td>
-      <td><strong>${delivery ? 'Deliver to' : 'Collect from'}</strong><br>${delivery ? esc(o.address || 'Address not given — call customer') : 'Big Hands warehouse, Auburn'}</td>
-      <td><strong>Payment</strong><br>${esc(o.payment)}<br>Total ${money(o.total)}</td>
+    ${o.warning ? `<div class="pk-notes"><strong>⚠ ${esc(o.warning)}</strong></div>` : ''}
+    <table class="slip-boxes"><tr>
+      <td><div class="slip-label">Bill To:</div>${esc(o.customer.name || '')}<br>${esc(o.customer.phone || '')}<br>${esc(o.customer.email || '')}</td>
+      <td><div class="slip-label">Ship To:</div>${delivery ? `${esc(o.customer.name || '')}<br>${esc(o.customer.phone || '')}<br>${esc(o.address || 'Address not given — call customer')}` : 'Customer pick-up<br>60-68 Hampstead Road, Auburn'}</td>
     </tr></table>
-    <table class="pk-items"><thead><tr><th style="width:60px">Qty</th><th>Item</th><th style="width:70px">Picked</th></tr></thead>
-      <tbody>${o.items.map((i) => `<tr><td class="pk-qty">${i.quantity}</td><td>${esc(i.description)}</td><td class="pk-box">☐</td></tr>`).join('')}</tbody></table>
-    ${o.notes ? `<div class="pk-notes"><strong>Customer notes:</strong> ${esc(o.notes)}</div>` : ''}
-    ${!o.paid ? `<div class="pk-notes"><strong>⚠ NOT YET PAID</strong> — collect ${money(o.total)}${delivery ? ' plus delivery' : ''} before handing over.</div>` : ''}
-    <table class="pk-sign"><tr><td>Picked by</td><td>Checked by</td><td>${delivery ? 'Received by (customer)' : 'Collected by (customer)'}</td><td>Date</td></tr></table>
+    <table class="slip-info"><thead><tr><th>Your No.</th><th>Ship Via</th><th>COD</th><th>Prepaid</th><th>Ship Date</th><th>Terms</th><th>Date</th></tr></thead>
+      <tbody><tr><td></td><td>${delivery ? 'Packing/ Delivery' : 'Packing/ Pick Up'}</td><td>${!o.paid && delivery ? 'X' : ''}</td><td>${o.paid ? 'X' : ''}</td><td>${shipDate}</td><td>${terms}</td><td>${d(o.created * 1000)}</td></tr></tbody></table>
+    <table class="pk-items"><thead><tr><th style="width:70px;text-align:right">QTY</th><th style="width:170px">ITEM NO.</th><th>DESCRIPTION</th><th style="width:70px">✓</th></tr></thead>
+      <tbody>${items.map((i) => { const isDel = /^Delivery – /.test(i.description); return `<tr><td class="pk-qty" style="text-align:right">${i.quantity}</td><td>${esc(i.sku || '')}</td><td>${itemHtml(i.description)}</td><td class="pk-box">${isDel ? '' : '☐'}</td></tr>`; }).join('')}</tbody></table>
+    <table class="slip-foot"><tr>
+      <td style="width:38%"><div><strong>Total Items: ${totalItems}</strong></div><div class="slip-label" style="margin-top:8px">Comment</div>${o.notes ? esc(o.notes) : '&nbsp;'}</td>
+      <td>If you need to change the delivery date or address, please contact our office on 02 7901 9150 at least 48 hours before the scheduled delivery. A $100 storage charge may apply if the ordered item isn’t picked up within 7 days after the order is available.${delivery ? ' Someone must be on site to help unload.' : ''}</td>
+    </tr><tr><td colspan="2"><strong>Customer ABN:</strong></td></tr></table>
+    ${!o.paid && !o.cancelled ? `<div class="pk-notes"><strong>⚠ NOT YET PAID</strong> — collect ${money(o.total)} before handing over.</div>` : ''}
+    <table class="pk-sign"><tr><td>Approved By Customer:</td><td>Approved By Bighands Storeman:</td></tr></table>
   </div>`;
 }
 
@@ -496,7 +511,7 @@ async function openCustomer(c, statuses) {
     e.preventDefault(); const tr = bg.querySelector(`[data-itemsrow="${a.dataset.items}"]`); tr.hidden = !tr.hidden;
     if (tr.hidden || tr.dataset.loaded) return;
     try { const o = await fetchOrder(a.dataset.items); tr.dataset.loaded = 1;
-      tr.firstElementChild.innerHTML = o.items.map((i) => `${i.quantity} × ${esc(i.description)}`).join('<br>') + (o.address ? `<br>📍 ${esc(o.address)}` : '') + (o.notes ? `<br><em>“${esc(o.notes)}”</em>` : '');
+      tr.firstElementChild.innerHTML = o.items.map((i) => `${i.quantity} × ${itemHtml(i.description)}`).join('<br>') + (o.address ? `<br>📍 ${esc(o.address)}` : '') + (o.notes ? `<br><em>“${esc(o.notes)}”</em>` : '');
     } catch (err) { tr.firstElementChild.textContent = err.message; }
   });
   bg.querySelectorAll('[data-pl]').forEach((a) => a.onclick = async (e) => {
@@ -516,26 +531,33 @@ async function openCustomer(c, statuses) {
 }
 
 /* ================= Phone / counter orders ================= */
+// Quote: unit prices and amounts excluding GST, then GST and the total (as in the sales procedure).
 function printQuote(q) {
-  const total = q.lines.reduce((s, l) => s + l.price * l.qty, 0);
+  const exc = (n) => Math.round((n / 1.1) * 100) / 100;
+  const rows = q.lines.map((l) => ({ ...l, unitEx: exc(l.price), amountEx: exc(l.price * l.qty), amountInc: Math.round(l.price * l.qty * 100) / 100 }));
+  const totalInc = Math.round(rows.reduce((s, r) => s + r.amountInc, 0) * 100) / 100;
+  const subtotal = Math.round(rows.reduce((s, r) => s + r.amountEx, 0) * 100) / 100;
+  const gst = Math.round((totalInc - subtotal) * 100) / 100;
   const valid = new Date(Date.now() + 30 * 864e5);
   const ref = 'Q' + new Date().toISOString().slice(2, 10).replace(/-/g, '') + '-' + String(Math.floor(Math.random() * 900) + 100);
   document.getElementById('print-area').innerHTML = `<div class="packing">
     <div class="pk-head">
-      <div><img src="/img/logo.png" alt="" style="height:56px"><div style="font-size:12px">Big Hands Building Supply Australia Pty Ltd · ABN 36 617 480 396<br>60-68 Hampstead Road, Auburn NSW 2144 · 1300 242 799 · info@bighandsbuildingsupplies.com.au</div></div>
+      <div style="display:flex;gap:14px;align-items:center"><img src="/img/logo.png" alt="" style="height:64px">
+        <div><div class="slip-co">Bighands Building Supply Australia Pty Ltd</div><div>60-68 Hampstead Road, Auburn NSW 2144</div><div>1300 242 799 · www.bighandsbuildingsupplies.com.au</div><div>A.B.N. 36 617 480 396</div></div></div>
       <div style="text-align:right"><div class="pk-title">QUOTE</div><div class="pk-ref">${ref}</div><div>Date ${fmtDate(Date.now())}</div><div>Valid until ${fmtDate(valid)}</div></div>
     </div>
-    <table class="pk-info" style="margin-top:14px"><tr>
-      <td><strong>Prepared for</strong><br>${esc(q.name)}${q.phone ? '<br>' + esc(q.phone) : ''}${q.email ? '<br>' + esc(q.email) : ''}</td>
-      <td><strong>${q.delivery ? 'Delivery to' : 'Pick-up'}</strong><br>${q.delivery ? esc(q.address || 'Address to be confirmed') : 'Big Hands warehouse, Auburn'}</td>
+    <table class="slip-boxes"><tr>
+      <td><div class="slip-label">Prepared for:</div>${esc(q.name)}${q.phone ? '<br>' + esc(q.phone) : ''}${q.email ? '<br>' + esc(q.email) : ''}</td>
+      <td><div class="slip-label">${q.delivery ? 'Delivery to:' : 'Pick-up:'}</div>${q.delivery ? esc(q.address || 'Address to be confirmed') : 'Big Hands warehouse, 60-68 Hampstead Road, Auburn'}</td>
     </tr></table>
-    <table class="pk-items"><thead><tr><th style="width:60px">Qty</th><th>Item</th><th style="width:110px">Unit price</th><th style="width:110px">Amount</th></tr></thead>
-      <tbody>${q.lines.map((l) => `<tr><td class="pk-qty">${l.qty}</td><td>${esc(l.description)}</td><td>${money(l.price)}</td><td>${money(l.price * l.qty)}</td></tr>`).join('')}
-      <tr><td colspan="3" style="text-align:right"><strong>Total (incl. GST)</strong></td><td><strong>${money(total)}</strong></td></tr>
-      <tr><td colspan="3" style="text-align:right">Includes GST of</td><td>${money(total / 11)}</td></tr></tbody></table>
+    <table class="pk-items"><thead><tr><th style="width:60px;text-align:right">Qty</th><th>Description</th><th style="width:120px;text-align:right">Unit price (ex GST)</th><th style="width:120px;text-align:right">Amount (ex GST)</th></tr></thead>
+      <tbody>${rows.map((r) => `<tr><td class="pk-qty" style="text-align:right">${r.qty}</td><td>${esc(r.description)}${r.note ? `<br><strong>Note: ${esc(r.note)}</strong>` : ''}</td><td style="text-align:right">${money(r.unitEx)}</td><td style="text-align:right">${money(r.amountEx)}</td></tr>`).join('')}
+      <tr><td colspan="3" style="text-align:right">Subtotal (ex GST)</td><td style="text-align:right">${money(subtotal)}</td></tr>
+      <tr><td colspan="3" style="text-align:right">GST</td><td style="text-align:right">${money(gst)}</td></tr>
+      <tr><td colspan="3" style="text-align:right"><strong>Total (inc GST)</strong></td><td style="text-align:right"><strong>${money(totalInc)}</strong></td></tr></tbody></table>
     ${q.notes ? `<div class="pk-notes"><strong>Notes:</strong> ${esc(q.notes)}</div>` : ''}
-    <div class="pk-notes" style="font-size:13px">Prices are in AUD and include GST. This quote is valid for 30 days and subject to stock availability.
-      To accept, call 1300 242 799, reply to info@bighandsbuildingsupplies.com.au quoting ${ref}, or visit us in Auburn.</div>
+    <div class="pk-notes" style="font-size:12.5px">Prices are in AUD. This quote is valid for 30 days and subject to stock availability. To accept, call 1300 242 799, reply quoting ${ref}, or visit us in Auburn.
+      Material quantities are based on the information you provided — please check the list suits your project. Cut-to-size and custom items, and EPS roof panels, can’t be returned. Full policies: bighandsbuildingsupplies.com.au/policies</div>
   </div>`;
   const img = document.querySelector('#print-area img');
   const go = () => window.print();
@@ -552,9 +574,9 @@ async function openNewOrder(prefill = {}) {
   const index = [];
   for (const p of cat.products) for (const v of p.variants) {
     const label = v.options.length && v.title !== p.title ? `${p.title} – ${v.title}` : p.title;
-    index.push({ variantId: v.id, label, price: v.price, available: v.available, hay: (label + ' ' + (v.sku || '')).toLowerCase() });
+    index.push({ variantId: v.id, label, price: v.price, tiers: v.tiers || [], available: v.available, hay: (label + ' ' + (v.sku || '')).toLowerCase() });
   }
-  const lines = []; // { variantId?, description, price, qty }
+  const lines = []; // { variantId?, description, price, qty, note, base, tiers, manual, isDelivery }
   const bg = document.createElement('div');
   bg.className = 'modal-bg';
   bg.innerHTML = `<div class="modal" role="dialog" aria-modal="true" aria-labelledby="no-title" style="max-width:920px">
@@ -564,7 +586,7 @@ async function openNewOrder(prefill = {}) {
     <input id="no-search" type="search" placeholder="Type to search, e.g. trimdeck surfmist 4.5" style="width:100%;padding:10px;border:1px solid var(--line);border-radius:4px;font:inherit" autocomplete="off">
     <div id="no-results" style="max-height:220px;overflow:auto;border:1px solid var(--line);border-top:0;border-radius:0 0 4px 4px" hidden></div>
     <div class="table-scroll" style="margin-top:12px"><table class="admin"><thead><tr><th>Item</th><th style="width:120px">Unit price</th><th style="width:90px">Qty</th><th style="width:110px">Total</th><th></th></tr></thead><tbody id="no-lines"></tbody></table></div>
-    <p><button type="button" class="btn ghost" id="no-custom" style="padding:8px 14px;font-size:13px">+ Custom line (delivery fee, special cut…)</button> <strong style="float:right;font-size:20px" id="no-total">Total $0.00</strong></p>
+    <p><button type="button" class="btn ghost" id="no-custom" style="padding:8px 14px;font-size:13px">+ Custom line (freight, special item…)</button> <strong style="float:right;font-size:20px" id="no-total">Total $0.00</strong></p>
     <form class="form" id="no-form">
       <div style="position:relative"><label for="no-name">Customer name</label><input id="no-name" required autocomplete="off"></div>
       <div style="position:relative"><label for="no-phone">Phone</label><input id="no-phone" type="tel" required autocomplete="off"></div>
@@ -573,9 +595,16 @@ async function openNewOrder(prefill = {}) {
       <div class="full"><label>Pick-up or delivery</label>
         <label class="check"><input type="radio" name="no-ful" value="pickup" checked> Pick up from Auburn</label>
         <label class="check"><input type="radio" name="no-ful" value="delivery"> Delivery</label></div>
-      <div class="full" id="no-del" hidden style="display:grid;grid-template-columns:2fr 1fr;gap:12px">
-        <div><label for="no-address">Delivery address</label><input id="no-address"></div>
-        <div><label for="no-date">Delivery date <span class="muted">(optional)</span></label><input id="no-date" type="date"></div></div>
+      <div class="full" id="no-del" hidden>
+        <div style="display:grid;grid-template-columns:2fr 110px 1.3fr;gap:12px">
+          <div><label for="no-address">Street address</label><input id="no-address" placeholder="e.g. 12 Smith Street"></div>
+          <div><label for="no-postcode">Postcode</label><input id="no-postcode" inputmode="numeric" maxlength="4"></div>
+          <div><label for="no-suburb">Suburb</label><input id="no-suburb" list="no-suburbs"><datalist id="no-suburbs"></datalist></div>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 2fr;gap:12px;margin-top:10px;align-items:end">
+          <div><label for="no-date">Delivery date <span class="muted">(optional)</span></label><input id="no-date" type="date"></div>
+          <div><button type="button" class="btn ghost" id="no-delcalc" style="padding:10px 14px;font-size:13px">Calculate delivery fee</button> <span id="no-delmsg" class="muted" style="font-size:13px"></span></div>
+        </div></div>
       <div class="full"><label for="no-notes">Notes for the warehouse <span class="muted">(optional)</span></label><input id="no-notes" maxlength="450"></div>
       <div class="full"><label>Payment</label>
         <label class="check"><input type="radio" name="no-pay" value="paid"> Paid now
@@ -615,8 +644,8 @@ async function openNewOrder(prefill = {}) {
     if (!$('#no-name').value.trim()) { msg.textContent = 'Enter the customer’s name for the quote.'; return; }
     const delivery = bg.querySelector('[name=no-ful]:checked').value === 'delivery';
     printQuote({ name: $('#no-name').value.trim(), phone: $('#no-phone').value.trim(), email: $('#no-email').value.trim(),
-      delivery, address: $('#no-address').value.trim(), notes: $('#no-notes').value.trim(),
-      lines: lines.map((l) => ({ description: l.description, price: Number(l.price) || 0, qty: Number(l.qty) || 1 })) });
+      delivery, address: fullAddress(), notes: $('#no-notes').value.trim(),
+      lines: lines.map((l) => ({ description: l.description, note: (l.note || '').trim(), price: Number(l.price) || 0, qty: Number(l.qty) || 1 })) });
   };
   let orderType = 'phone';
   bg.querySelectorAll('#no-type [data-type]').forEach((c) => c.onclick = (e) => {
@@ -625,22 +654,53 @@ async function openNewOrder(prefill = {}) {
   });
   bg.querySelectorAll('[name=no-ful]').forEach((r) => r.onchange = () => {
     const d = bg.querySelector('[name=no-ful]:checked').value === 'delivery';
-    $('#no-del').hidden = !d; $('#no-address').required = d;
+    $('#no-del').hidden = !d; $('#no-address').required = d; $('#no-postcode').required = d; $('#no-suburb').required = d;
   });
+  const fullAddress = () => [$('#no-address').value.trim(), [$('#no-suburb').value.trim(), $('#no-postcode').value.trim() ? 'NSW ' + $('#no-postcode').value.trim() : ''].filter(Boolean).join(' ')].filter(Boolean).join(', ');
+  // Delivery fee from Big Hands' delivery rules, added (or updated) as one line on the order.
+  const calcDelivery = async () => {
+    const pc = $('#no-postcode').value.trim(), msg = $('#no-delmsg');
+    if (!/^\d{4}$/.test(pc)) { msg.textContent = 'Enter a 4-digit postcode.'; return; }
+    msg.textContent = 'Calculating…';
+    try {
+      const res = await fetch('/api/delivery-quote', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ postcode: pc, items: lines.filter((l) => l.variantId).map((l) => ({ variantId: l.variantId, qty: l.qty })) }) });
+      const q = await res.json();
+      if (!res.ok) throw new Error(q.error || 'Could not calculate delivery');
+      $('#no-suburbs').innerHTML = q.suburbs.map((x) => `<option value="${esc(x)}">`).join('');
+      if (!$('#no-suburb').value && q.suburbs.length === 1) $('#no-suburb').value = q.suburbs[0];
+      const label = `Delivery – ${$('#no-suburb').value.trim() || q.suburbs[0]} ${pc}`;
+      const existing = lines.find((l) => l.isDelivery);
+      if (existing) Object.assign(existing, { description: label, price: q.fee, qty: 1 });
+      else lines.push({ isDelivery: true, description: label, price: q.fee, qty: 1, note: '' });
+      drawLines();
+      msg.innerHTML = `${money(q.fee)} inc GST — ${esc(q.message)}${q.payOnline ? '' : ' <strong class="error">Estimate only (over 30 km): check the road distance and adjust if needed.</strong>'}`;
+    } catch (err) { msg.textContent = err.message; }
+  };
+  $('#no-delcalc').onclick = calcDelivery;
+  $('#no-postcode').onchange = () => { if (/^\d{4}$/.test($('#no-postcode').value.trim())) calcDelivery(); };
   $('#no-method').onchange = () => { if ($('#no-method').value) bg.querySelector('[name=no-pay][value=paid]').checked = true; };
 
   const drawLines = () => {
     $('#no-lines').innerHTML = lines.map((l, i) => `<tr>
-      <td>${l.variantId ? esc(l.description) : `<input data-desc="${i}" value="${esc(l.description)}" placeholder="Description" style="width:100%">`}</td>
+      <td>${l.variantId ? esc(l.description) : `<input data-desc="${i}" value="${esc(l.description)}" placeholder="Description" style="width:100%">`}
+        ${l.isDelivery ? '' : `<input data-note="${i}" value="${esc(l.note || '')}" maxlength="150" placeholder="+ Note for this item (e.g. cut to 2 × 3.0m, deliver separately)" style="width:100%;margin-top:4px;font-size:13px;border:1px dashed var(--line);padding:4px 6px">`}
+        ${(l.tiers || []).length && !l.manual ? `<div class="muted" style="font-size:12px">Bulk pricing applies automatically: ${l.tiers.map((t) => `${t.minQty}+ ${money(t.price)}`).join(', ')}</div>` : ''}</td>
       <td><input data-price="${i}" type="number" min="0" step="0.01" value="${l.price}" style="width:100%"></td>
       <td><input data-qty="${i}" type="number" min="1" step="1" value="${l.qty}" style="width:100%"></td>
       <td data-linetotal="${i}">${money((Number(l.price) || 0) * (Number(l.qty) || 0))}</td>
       <td><button type="button" class="remove" data-rm="${i}" aria-label="Remove line">✕</button></td></tr>`).join('') || '<tr><td colspan="5" class="muted">No items yet — search above to add products.</td></tr>';
     updateTotals();
     bg.querySelectorAll('[data-desc]').forEach((el) => el.oninput = () => { lines[+el.dataset.desc].description = el.value; });
+    bg.querySelectorAll('[data-note]').forEach((el) => el.oninput = () => { lines[+el.dataset.note].note = el.value; });
     // Typing in a price or quantity only updates the totals (no redraw, so the cursor stays put).
-    bg.querySelectorAll('[data-price]').forEach((el) => el.oninput = () => { lines[+el.dataset.price].price = el.value; updateTotals(); });
-    bg.querySelectorAll('[data-qty]').forEach((el) => el.oninput = () => { lines[+el.dataset.qty].qty = Math.max(1, parseInt(el.value) || 1); updateTotals(); });
+    // A price typed by staff is kept; otherwise bulk tiers set the price from the quantity.
+    bg.querySelectorAll('[data-price]').forEach((el) => el.oninput = () => { const l = lines[+el.dataset.price]; l.price = el.value; l.manual = true; updateTotals(); });
+    bg.querySelectorAll('[data-qty]').forEach((el) => el.oninput = () => {
+      const i = +el.dataset.qty, l = lines[i]; l.qty = Math.max(1, parseInt(el.value) || 1);
+      if (l.variantId && !l.manual && (l.tiers || []).length) { l.price = unitPrice({ price: l.base, tiers: l.tiers }, l.qty); const pe = bg.querySelector(`[data-price="${i}"]`); if (pe) pe.value = l.price; }
+      updateTotals();
+    });
     bg.querySelectorAll('[data-rm]').forEach((el) => el.onclick = () => { lines.splice(+el.dataset.rm, 1); drawLines(); });
   };
   function updateTotals() {
@@ -658,7 +718,8 @@ async function openNewOrder(prefill = {}) {
     box.querySelectorAll('[data-hit]').forEach((a) => a.onclick = (e) => {
       e.preventDefault(); const h = hits[+a.dataset.hit];
       const existing = lines.find((l) => l.variantId === h.variantId);
-      existing ? existing.qty++ : lines.push({ variantId: h.variantId, description: h.label, price: h.price, qty: 1 });
+      if (existing) { existing.qty++; if (!existing.manual && existing.tiers.length) existing.price = unitPrice({ price: existing.base, tiers: existing.tiers }, existing.qty); }
+      else lines.push({ variantId: h.variantId, description: h.label, price: h.price, base: h.price, tiers: h.tiers, qty: 1, note: '' });
       drawLines(); $('#no-search').select();
     });
   };
@@ -678,8 +739,8 @@ async function openNewOrder(prefill = {}) {
       const s = await Auth.session();
       const res = await fetch('/api/office/orders', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + s.access_token },
         body: JSON.stringify({ channel: orderType, name: $('#no-name').value, phone: $('#no-phone').value, email: $('#no-email').value,
-          fulfilment, address: $('#no-address').value, notes: $('#no-notes').value, payment, paidMethod: $('#no-method').value,
-          items: lines.map((l) => l.variantId ? { variantId: l.variantId, qty: l.qty, price: l.price } : { description: l.description, price: l.price, qty: l.qty }) }) });
+          fulfilment, address: fullAddress(), notes: $('#no-notes').value, payment, paidMethod: $('#no-method').value,
+          items: lines.map((l) => l.variantId ? { variantId: l.variantId, qty: l.qty, price: l.price, note: l.note || '' } : { description: l.description, price: l.price, qty: l.qty, note: l.note || '' }) }) });
       const out = await res.json();
       if (!res.ok) throw new Error(out.error || 'Could not create the order');
       if (fulfilment === 'delivery' && $('#no-date').value) await saveStatus(out.id, { delivery_date: $('#no-date').value });

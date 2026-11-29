@@ -39,6 +39,12 @@ function priceInfo(p) {
   return { min, max, from: min !== max };
 }
 const inStock = (p) => p.variants.some((v) => v.available);
+// Unit price for a quantity (quantity tiers, e.g. silicone by the box). Mirrors the server.
+function unitPrice(variant, qty) {
+  let price = variant.price;
+  for (const t of variant.tiers || []) if (qty >= t.minQty) price = t.price;
+  return price;
+}
 function priceHtml(p) {
   const i = priceInfo(p);
   if (i.onRequest) return '<span class="price" style="font-size:16px">Price on request</span>';
@@ -121,7 +127,7 @@ async function renderChrome() {
     <footer class="site"><div class="wrap">
       <div class="cols">
         <div><img src="/img/logo.png" alt="" style="height:70px;background:#fff;border-radius:4px;padding:4px"><p>${esc(SITE.addressNote.replace('Opposite', 'We are conveniently located in Auburn, just opposite'))}.</p></div>
-        <div><h4>Quick Links</h4><a href="/">Home</a><a href="/about">About Us</a><a href="/shop">Shop</a><a href="/installation-guides">Installation Guides</a><a href="/contact">Contact Us</a><a href="/contact#quote">Get a Quote</a><a href="/post-job">Find an installer</a><a href="/tradie">Tradie login</a><a href="/connection-terms">Installer connection terms</a></div>
+        <div><h4>Quick Links</h4><a href="/">Home</a><a href="/about">About Us</a><a href="/shop">Shop</a><a href="/installation-guides">Installation Guides</a><a href="/contact">Contact Us</a><a href="/contact#quote">Get a Quote</a><a href="/post-job">Find an installer</a><a href="/tradie">Tradie login</a><a href="/connection-terms">Installer connection terms</a><a href="/policies">Delivery &amp; returns</a></div>
         <div><h4>Products</h4><div id="foot-cats"></div></div>
         <div><h4>Contact Info</h4><p>📍 ${esc(SITE.address)}</p><a href="mailto:${SITE.email}">✉ ${SITE.email}</a><a href="tel:${SITE.phone.replace(/\s/g, '')}">📞 ${SITE.phone}</a></div>
       </div>

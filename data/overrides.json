@@ -1,0 +1,41 @@
+{
+  "_about": "Corrections applied on top of data/catalog.json when the server starts (survive re-imports from Shopify). Sources: Dropbox /Office Stationary/Website improvement task.",
+  "products": {
+    "aluminium-slat": {
+      "appendDescription": "<p><strong>Profile:</strong> 65mm × 16mm</p>"
+    },
+    "silicon-clear": {
+      "description": "<p>NET: 300ml per bottle. Sold individually or by the box of 24.</p><p><strong>Box pricing (inc GST):</strong></p><ul><li>1 box: 10% off – $118.80 per box ($4.95 each)</li><li>2–9 boxes: 20% off – $105.60 per box ($4.40 each)</li><li>10 boxes or more: 30% off – $92.40 per box ($3.85 each)</li></ul><p>The box discount is applied automatically in your cart. For 10+ boxes, ask our office about free delivery within 50 km of Sydney.</p>",
+      "hideVariants": [
+        "52749284770163",
+        "52749284802931"
+      ],
+      "tiers": {
+        "52749284737395": [
+          {
+            "minQty": 2,
+            "price": 105.6
+          },
+          {
+            "minQty": 10,
+            "price": 92.4
+          }
+        ]
+      },
+      "categories": [
+        "accessories"
+      ]
+    },
+    "twinwall-roofing-sheet": {
+      "categories": [
+        "roof",
+        "polycarbonate"
+      ]
+    },
+    "plastic-post-foot-90-90": {
+      "categories": [
+        "structural-product"
+      ]
+    }
+  }
+}

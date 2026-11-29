@@ -1,6 +1,7 @@
 const express = require('express');
 const path = require('path');
-const catalog = require('./data/catalog.json');
+const { catalog, unitPrice } = require('./lib/catalog');
+const delivery = require('./lib/delivery');
 
 const PORT = process.env.PORT || 3000;
 // Public URL of the site. On Vercel it's worked out from the request unless BASE_URL is set.
@@ -13,12 +14,8 @@ function baseUrl(req) {
 const STRIPE_KEY = process.env.STRIPE_SECRET_KEY || process.env.Stripe_Secret_Key;
 const stripe = STRIPE_KEY ? require('stripe')(STRIPE_KEY) : null;
 
-// Delivery options offered at Stripe Checkout (amounts in cents, AUD, GST inclusive).
-// TODO: confirm real delivery pricing with Big Hands.
-const SHIPPING_OPTIONS = [
-  { label: 'Pick up – 60-68 Hampstead Road, Auburn NSW', amount: 0 },
-  { label: 'Delivery – South West Sydney', amount: 7500 },
-];
+const PICKUP_LABEL = 'Pick up – 60-68 Hampstead Road, Auburn NSW';
+const itemName = (product, variant) => (variant.options.length && variant.title !== product.title ? `${product.title} – ${variant.title}` : product.title);
 
 // variantId -> { product, variant }
 const variants = new Map();
@@ -28,13 +25,32 @@ const app = express();
 app.use(express.json({ limit: '100kb' }));
 app.use(express.static(path.join(__dirname, 'public'), { extensions: ['html'] }));
 
-app.get('/api/catalog', (req, res) => res.json({ categories: catalog.categories, products: catalog.products }));
+app.get('/api/catalog', (req, res) => {
+  res.set('Cache-Control', 'public, max-age=60, s-maxage=300, stale-while-revalidate=600');
+  res.json({ categories: catalog.categories, products: catalog.products });
+});
+
+// Search engines: robots.txt and a sitemap of every page, category and product.
+const siteBase = (req) => `https://${req.headers['x-forwarded-host'] || req.headers.host}`;
+app.get('/robots.txt', (req, res) => res.type('text/plain').send(
+  `User-agent: *\nDisallow: /office\nDisallow: /account\nDisallow: /tradie\nDisallow: /cart\nDisallow: /api/\nSitemap: ${siteBase(req)}/sitemap.xml\n`));
+app.get('/sitemap.xml', (req, res) => {
+  const b = siteBase(req), fs = require('fs');
+  const guides = fs.readdirSync(path.join(__dirname, 'public/installation-guides')).filter((f) => f.endsWith('.html') && f !== 'index.html').map((f) => '/installation-guides/' + f.replace(/\.html$/, ''));
+  const urls = ['/', '/shop', '/about', '/contact', '/policies', '/installation-guides', ...guides,
+    ...catalog.categories.flatMap((c) => [c, ...c.children]).map((c) => '/shop?cat=' + c.handle),
+    ...catalog.products.map((p) => '/product?handle=' + p.handle)];
+  const x = (u) => u.replace(/&/g, '&amp;');
+  res.set('Cache-Control', 'public, s-maxage=3600').type('application/xml').send(
+    `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.map((u) => `<url><loc>${x(b + u)}</loc></url>`).join('\n')}\n</urlset>\n`);
+});
 app.get('/api/config', (req, res) => res.json({ stripeEnabled: !!stripe }));
 
-// Check a cart sent from the browser against the catalogue. Prices always come from the server.
+// Check a cart sent from the browser against the catalogue. Prices always come from the server
+// (including quantity price tiers, e.g. silicone by the box).
 function readCart(body) {
   const items = Array.isArray(body && body.items) ? body.items.slice(0, 100) : [];
-  const lines = [];
+  const byId = new Map();
   for (const item of items) {
     const found = variants.get(String(item.variantId));
     const quantity = Math.floor(Number(item.qty));
@@ -43,28 +59,66 @@ function readCart(body) {
     if (!variant.available) return { error: `${product.title} (${variant.title}) is sold out.` };
     if (!(variant.price > 0)) return { error: `${product.title} is priced on request — please contact us for a quote.` };
     if (!(quantity >= 1 && quantity <= 9999)) return { error: `Invalid quantity for ${product.title}.` };
-    lines.push({ product, variant, quantity });
+    const line = byId.get(variant.id) || { product, variant, quantity: 0 };
+    line.quantity += quantity;
+    byId.set(variant.id, line);
   }
+  const lines = [...byId.values()].map((l) => ({ ...l, unit: unitPrice(l.variant, l.quantity) }));
   if (!lines.length) return { error: 'Your cart is empty.' };
+  if (lines.some((l) => l.quantity > 9999)) return { error: 'Quantity too large — please call us for bulk orders.' };
   return { lines };
 }
+
+// Pick-up or delivery for a cart: { fulfilment: 'pickup' } or { fulfilment: 'delivery', quote, suburb } or { error }.
+function deliveryFor(body, lines) {
+  if (!body || body.fulfilment !== 'delivery') return { fulfilment: 'pickup' };
+  const q = delivery.quote(body.postcode, lines);
+  if (!q.ok) return { error: q.message };
+  const typed = String(body.suburb || '').trim().toLowerCase();
+  const suburb = q.suburbs.find((x) => x.toLowerCase() === typed) || (q.suburbs.length === 1 ? q.suburbs[0] : String(body.suburb || '').trim().slice(0, 60) || q.suburbs[0]);
+  return { fulfilment: 'delivery', quote: q, suburb };
+}
+
+// Delivery fee table for the Policies page (same rules the checkout uses).
+app.get('/api/delivery-rules', (req, res) => {
+  const r = delivery.rules, g = (n) => Math.round(n * (1 + r.gstRate) * 100) / 100;
+  res.json({
+    zones: r.zones.map((z) => ({ name: z.name, maxKm: z.maxKm, normal: g(z.rates.normal), decking: g(z.rates.decking), long: g(z.rates.long) })),
+    perKm: g(r.beyond.perKmExGst), roundTrip: r.beyond.roundTrip, northWestExtra: g(r.northWest.extraExGst),
+    northWestRegions: r.northWest.regions.map((x) => x.replace(/^Sydney - /, '')), longMinM: r.categories.long.minLengthM,
+  });
+});
+
+// Delivery price for a postcode (used by the cart and the office order form).
+app.post('/api/delivery-quote', (req, res) => {
+  const items = Array.isArray(req.body && req.body.items) ? req.body.items : [];
+  const cart = items.length ? readCart(req.body) : { lines: [] };
+  const q = delivery.quote(req.body && req.body.postcode, cart.lines || []);
+  if (!q.ok) return res.status(400).json({ error: q.message });
+  res.json({ ...q, gstIncluded: true });
+});
 
 app.post('/api/checkout', async (req, res) => {
   if (!stripe) return res.status(503).json({ error: 'Online payment is not configured yet.' });
   const cart = readCart(req.body);
   if (cart.error) return res.status(400).json({ error: cart.error });
+  const d = deliveryFor(req.body, cart.lines);
+  if (d.error) return res.status(400).json({ error: d.error });
+  if (d.fulfilment === 'delivery' && !d.quote.payOnline) {
+    return res.status(400).json({ error: 'Delivery to this postcode is priced by our office. Please choose “Order now, pay in person” and we’ll call you with the delivery cost, or call 1300 242 799.' });
+  }
   const BASE_URL = baseUrl(req);
-  const line_items = cart.lines.map(({ product, variant, quantity }) => {
+  const line_items = cart.lines.map(({ product, variant, quantity, unit }) => {
     const image = product.images[0] && BASE_URL.startsWith('https://') ? [BASE_URL + (variant.image || product.images[0])] : undefined;
     return {
       quantity,
       price_data: {
         currency: 'aud',
-        unit_amount: Math.round(variant.price * 100),
+        unit_amount: Math.round(unit * 100),
         tax_behavior: 'inclusive',
         product_data: {
           // Size/colour goes in the name so it shows on receipts, the order desk and packing lists.
-          name: variant.options.length && variant.title !== product.title ? `${product.title} – ${variant.title}` : product.title,
+          name: itemName(product, variant),
           ...(image ? { images: image } : {}),
           metadata: { handle: product.handle, variant_id: variant.id, sku: variant.sku },
         },
@@ -77,16 +131,24 @@ app.post('/api/checkout', async (req, res) => {
       mode: 'payment',
       line_items,
       phone_number_collection: { enabled: true },
-      shipping_address_collection: { allowed_countries: ['AU'] },
-      shipping_options: SHIPPING_OPTIONS.map((o) => ({
+      ...(d.fulfilment === 'delivery' ? { shipping_address_collection: { allowed_countries: ['AU'] } } : {}),
+      shipping_options: [{
         shipping_rate_data: {
           type: 'fixed_amount',
-          display_name: o.label,
-          fixed_amount: { amount: o.amount, currency: 'aud' },
+          display_name: d.fulfilment === 'delivery' ? `Delivery to ${d.suburb} ${d.quote.postcode}`.slice(0, 100) : PICKUP_LABEL,
+          fixed_amount: { amount: d.fulfilment === 'delivery' ? Math.round(d.quote.fee * 100) : 0, currency: 'aud' },
           tax_behavior: 'inclusive',
         },
-      })),
-      custom_text: { submit: { message: 'We will contact you to confirm your pick-up or delivery time.' } },
+      }],
+      metadata: d.fulfilment === 'delivery'
+        ? { fulfilment: 'delivery', delivery_postcode: d.quote.postcode, delivery_suburb: d.suburb, delivery_fee: String(d.quote.fee), delivery_km: String(d.quote.km) }
+        : { fulfilment: 'pickup' },
+      custom_text: {
+        ...(d.fulfilment === 'delivery' ? { shipping_address: { message: `Please enter a delivery address in ${d.suburb} ${d.quote.postcode} — the delivery fee was calculated for this postcode.` } } : {}),
+        submit: { message: d.fulfilment === 'delivery'
+          ? 'Delivery is booked within 2 business days of payment and we’ll message you the day before. Someone must be on site to help unload; a $100 charge may apply if unloading is delayed over 30 minutes. See bighandsbuildingsupplies.com.au policies.'
+          : 'We’ll let you know when your order is ready to collect from 60-68 Hampstead Road, Auburn. Please collect within 7 days of it being ready.' },
+      },
       success_url: `${BASE_URL}/success?session_id={CHECKOUT_SESSION_ID}`,
       cancel_url: `${BASE_URL}/cart`,
     });
@@ -100,21 +162,39 @@ app.post('/api/checkout', async (req, res) => {
 // "Pay in person" orders: recorded in Stripe as an unpaid invoice for staff to mark paid at the counter.
 // Needs the Stripe key to have Customers: Write and Invoices: Write permissions.
 const clean = (v, max = 200) => String(v ?? '').replace(/[\u0000-\u001f]+/g, ' ').trim().slice(0, max);
+// Simple per-IP limit so bots can't flood Stripe and the order desk with unpaid orders (per server instance).
+const recentOrders = new Map();
+function tooManyOrders(req, max = 5, windowMs = 30 * 60 * 1000) {
+  const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
+  const now = Date.now(), times = (recentOrders.get(ip) || []).filter((t) => now - t < windowMs);
+  if (recentOrders.size > 5000) recentOrders.clear();
+  if (times.length >= max) return true;
+  times.push(now); recentOrders.set(ip, times); return false;
+}
 app.post('/api/order-in-person', async (req, res) => {
   if (!stripe) return res.status(503).json({ error: 'Ordering is not available right now. Please call 1300 242 799.' });
   const b = req.body || {};
   if (b.website) return res.status(400).json({ error: 'Could not place order.' }); // spam trap field
+  if (tooManyOrders(req)) return res.status(429).json({ error: 'Too many orders from this connection. Please call us on 1300 242 799.' });
   const cart = readCart(b);
   if (cart.error) return res.status(400).json({ error: cart.error });
   const name = clean(b.name, 100), email = clean(b.email, 200), phone = clean(b.phone, 40);
-  const fulfilment = b.fulfilment === 'delivery' ? 'delivery' : 'pickup';
-  const address = clean(b.address, 300), notes = clean(b.notes, 450);
+  const d = deliveryFor(b, cart.lines);
+  if (d.error) return res.status(400).json({ error: d.error });
+  const fulfilment = d.fulfilment;
+  const street = clean(b.address, 250), notes = clean(b.notes, 450);
   if (!name || !phone || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return res.status(400).json({ error: 'Please enter your name, phone number and a valid email.' });
-  if (fulfilment === 'delivery' && !address) return res.status(400).json({ error: 'Please enter a delivery address.' });
+  if (fulfilment === 'delivery' && !street) return res.status(400).json({ error: 'Please enter the street address for delivery.' });
+  const address = fulfilment === 'delivery' ? `${street}, ${d.suburb} NSW ${d.quote.postcode}` : '';
+  const feeKnown = fulfilment === 'delivery' && d.quote.payOnline;
 
-  const howLabel = fulfilment === 'delivery' ? `Delivery to: ${address} (delivery cost to be confirmed by phone)` : 'Pick up – 60-68 Hampstead Road, Auburn NSW';
+  const howLabel = fulfilment === 'delivery'
+    ? `Delivery to: ${address}${feeKnown ? '' : ' (delivery cost to be confirmed by phone)'}`
+    : PICKUP_LABEL;
   try {
-    const customer = await stripe.customers.create({ name, email, phone, metadata: { source: 'website' } });
+    // Reuse the customer's existing Stripe record (same email) so the customer list doesn't fill with duplicates.
+    const customer = (await stripe.customers.list({ email, limit: 1 })).data[0]
+      || await stripe.customers.create({ name, email, phone, metadata: { source: 'website' } });
     const invoice = await stripe.invoices.create({
       customer: customer.id,
       currency: 'aud',
@@ -125,21 +205,27 @@ app.post('/api/order-in-person', async (req, res) => {
       description: `Website order – PAY IN PERSON. ${howLabel}`,
       custom_fields: [{ name: 'Payment', value: 'Pay in person' }, { name: 'Fulfilment', value: fulfilment === 'delivery' ? 'Delivery' : 'Pick up' }],
       footer: notes ? `Customer notes: ${notes}` : undefined,
-      metadata: { source: 'website', payment: 'in_person', fulfilment, phone, address: address.slice(0, 450), notes },
+      metadata: { source: 'website', payment: 'in_person', fulfilment, phone, address: address.slice(0, 450), notes,
+                  ...(fulfilment === 'delivery' ? { delivery_postcode: d.quote.postcode, delivery_suburb: d.suburb, delivery_fee: feeKnown ? String(d.quote.fee) : 'to confirm', delivery_km: String(d.quote.km) } : {}) },
     });
-    for (const { product, variant, quantity } of cart.lines) {
+    if (feeKnown) {
+      await stripe.invoiceItems.create({ customer: customer.id, invoice: invoice.id, currency: 'aud',
+        description: `Delivery – ${d.suburb} ${d.quote.postcode}`, unit_amount_decimal: String(Math.round(d.quote.fee * 100)), quantity: 1,
+        metadata: { delivery: 'yes' } });
+    }
+    for (const { product, variant, quantity, unit } of cart.lines) {
       await stripe.invoiceItems.create({
         customer: customer.id,
         invoice: invoice.id,
         currency: 'aud',
-        description: variant.options.length && variant.title !== product.title ? `${product.title} – ${variant.title}` : product.title,
-        unit_amount_decimal: String(Math.round(variant.price * 100)),
+        description: itemName(product, variant),
+        unit_amount_decimal: String(Math.round(unit * 100)),
         quantity,
         metadata: { handle: product.handle, variant_id: variant.id, sku: variant.sku },
       });
     }
     const final = await stripe.invoices.finalizeInvoice(invoice.id, { auto_advance: false });
-    res.json({ reference: final.number, total: final.total / 100, fulfilment });
+    res.json({ reference: final.number, total: final.total / 100, fulfilment, deliveryToConfirm: fulfilment === 'delivery' && !feeKnown });
   } catch (err) {
     console.error('In-person order error:', err.type, err.code, err.message);
     res.status(500).json({ error: 'Sorry, we could not place your order. Please call 1300 242 799.' });
@@ -170,10 +256,9 @@ app.get('/api/my-orders', async (req, res) => {
   const email = user.email.toLowerCase();
   try {
     const orders = [];
-    const sessions = await stripe.checkout.sessions.list({ customer_details: { email }, status: 'complete', limit: 20 });
+    const sessions = await stripe.checkout.sessions.list({ customer_details: { email }, status: 'complete', limit: 20, expand: ['data.line_items'] });
     await Promise.all(sessions.data.map(async (s) => {
-      const items = await stripe.checkout.sessions.listLineItems(s.id, { limit: 50 });
-      const o = sessionToOrder(s, items.data);
+      const o = sessionToOrder(s, await sessionItems(s));
       orders.push({ ...o, date: o.created, payment: 'Paid online', status: o.paid ? 'Paid' : s.payment_status, statusClass: o.paid ? 'paid' : 'due' });
     }));
     const customers = await stripe.customers.list({ email, limit: 10 });
@@ -181,7 +266,7 @@ app.get('/api/my-orders', async (req, res) => {
       const invoices = await stripe.invoices.list({ customer: c.id, limit: 20 });
       for (const inv of invoices.data) {
         if (!isWebsiteInvoice(inv)) continue;
-        const o = invoiceToOrder(inv);
+        const o = invoiceToOrder(await withAllLines(inv));
         const how = o.fulfilment === 'delivery' ? 'Delivery' : 'Pick up';
         const status = o.cancelled ? 'Cancelled' : o.paid ? 'Paid' : (inv.metadata.payment === 'link' ? 'Awaiting payment' : 'Pay in person');
         orders.push({ ...o, date: o.created, payment: `${o.paid ? 'Paid' : o.payUrl ? 'Pay online' : 'Pay in person'} · ${how}`,
@@ -240,7 +325,9 @@ async function isOffice(req, user) {
 function sessionToOrder(s, items) {
   const ship = (s.collected_information && s.collected_information.shipping_details) || s.shipping_details || null;
   const a = ship && ship.address;
-  const delivery = s.shipping_cost ? s.shipping_cost.amount_total > 0 : false;
+  const md = s.metadata || {};
+  const delivery = md.fulfilment ? md.fulfilment === 'delivery' : (s.shipping_cost ? s.shipping_cost.amount_total > 0 : false);
+  const shipPc = a && a.postal_code ? String(a.postal_code).trim() : '';
   return {
     id: s.id, reference: s.id.slice(-8).toUpperCase(), created: s.created, total: s.amount_total / 100,
     payment: s.payment_status === 'paid' ? 'Paid online' : 'Online – ' + s.payment_status, paid: s.payment_status === 'paid', origin: 'Website',
@@ -248,9 +335,26 @@ function sessionToOrder(s, items) {
     customer: { name: (s.customer_details && s.customer_details.name) || (ship && ship.name) || '', email: s.customer_details && s.customer_details.email, phone: s.customer_details && s.customer_details.phone },
     address: delivery && a ? [a.line1, a.line2, a.city, a.state, a.postal_code].filter(Boolean).join(', ') : '',
     notes: '',
-    items: items ? items.map((i) => ({ description: i.description, detail: '', quantity: i.quantity })) : null,
+    items: items ? items.map((i) => ({ description: i.description, detail: '', quantity: i.quantity, sku: skuByName.get(i.description) || '' })) : null,
     cancelled: false,
+    warning: delivery && md.delivery_postcode && shipPc && shipPc !== md.delivery_postcode
+      ? `Delivery fee was quoted for postcode ${md.delivery_postcode}, but the address entered is in ${shipPc}. Check the fee before booking.` : '',
   };
+}
+// Online checkout line items only carry the item name, so look the MYOB item number (SKU) up from the catalogue.
+const skuByName = new Map();
+for (const p of catalog.products) for (const v of p.variants) if (v.sku) skuByName.set(itemName(p, v), v.sku);
+// Invoices in a list only include their first page of lines: fetch the rest so packing slips are never short.
+async function withAllLines(inv) {
+  if (inv.lines && inv.lines.has_more) {
+    inv.lines = { data: await listAll((p) => stripe.invoices.listLineItems(inv.id, p), { limit: 100 }, 1000), has_more: false };
+  }
+  return inv;
+}
+// Checkout sessions listed with line_items expanded; only fetch separately if an order has more lines than came back.
+async function sessionItems(s) {
+  if (s.line_items && !s.line_items.has_more) return s.line_items.data;
+  return listAll((p) => stripe.checkout.sessions.listLineItems(s.id, p), { limit: 100 }, 1000);
 }
 const isWebsiteInvoice = (inv) => inv.metadata && inv.metadata.source === 'website' && inv.status !== 'draft';
 function invoiceToOrder(inv) {
@@ -266,7 +370,7 @@ function invoiceToOrder(inv) {
     fulfilment: inv.metadata.fulfilment === 'delivery' ? 'delivery' : 'pickup',
     customer: { name: inv.customer_name || inv.metadata.customer_name || '', email: inv.customer_email, phone: inv.customer_phone || inv.metadata.phone },
     address: inv.metadata.address || '', notes: inv.metadata.notes || '',
-    items: inv.lines && inv.lines.data ? inv.lines.data.map((l) => ({ description: l.description, detail: '', quantity: l.quantity })) : null,
+    items: inv.lines && inv.lines.data ? inv.lines.data.map((l) => ({ description: l.description, detail: '', quantity: l.quantity, sku: (l.metadata && l.metadata.sku) || '' })) : null,
     cancelled: inv.status === 'void' || inv.status === 'uncollectible',
   };
 }
@@ -288,11 +392,10 @@ app.get('/api/office/orders', async (req, res) => {
   if (!(await officeGuard(req, res))) return;
   if (!stripe) return res.json({ orders: [] });
   try {
-    const sessions = await stripe.checkout.sessions.list({ status: 'complete', limit: 50 });
-    const orders = await Promise.all(sessions.data.map(async (s) =>
-      sessionToOrder(s, (await stripe.checkout.sessions.listLineItems(s.id, { limit: 100 })).data)));
+    const sessions = await stripe.checkout.sessions.list({ status: 'complete', limit: 50, expand: ['data.line_items'] });
+    const orders = await Promise.all(sessions.data.map(async (s) => sessionToOrder(s, await sessionItems(s))));
     const invoices = await stripe.invoices.list({ limit: 50 });
-    for (const inv of invoices.data) if (isWebsiteInvoice(inv)) orders.push(invoiceToOrder(inv));
+    for (const inv of invoices.data) if (isWebsiteInvoice(inv)) orders.push(invoiceToOrder(await withAllLines(inv)));
     orders.sort((a, b) => b.created - a.created);
     res.json({ orders });
   } catch (err) {
@@ -309,12 +412,12 @@ app.get('/api/office/order/:id', async (req, res) => {
   try {
     if (id.startsWith('cs_')) {
       const s = await stripe.checkout.sessions.retrieve(id);
-      return res.json({ order: sessionToOrder(s, (await stripe.checkout.sessions.listLineItems(id, { limit: 100 })).data) });
+      return res.json({ order: sessionToOrder(s, await sessionItems(s)) });
     }
     if (id.startsWith('in_')) {
       const inv = await stripe.invoices.retrieve(id);
       if (!isWebsiteInvoice(inv)) return res.status(404).json({ error: 'Order not found.' });
-      return res.json({ order: invoiceToOrder(inv) });
+      return res.json({ order: invoiceToOrder(await withAllLines(inv)) });
     }
     res.status(404).json({ error: 'Order not found.' });
   } catch (err) {
@@ -387,8 +490,8 @@ app.post('/api/office/orders', async (req, res) => {
       const found = variants.get(String(it.variantId));
       if (!found) return res.status(400).json({ error: 'A product on this order is no longer in the catalogue.' });
       const { product, variant } = found;
-      description = variant.options.length && variant.title !== product.title ? `${product.title} – ${variant.title}` : product.title;
-      unit = it.price != null && it.price !== '' ? Number(it.price) : variant.price;
+      description = itemName(product, variant);
+      unit = it.price != null && it.price !== '' ? Number(it.price) : unitPrice(variant, quantity);
       meta = { handle: product.handle, variant_id: variant.id, sku: variant.sku };
     } else {
       description = clean(it.description, 200);
@@ -396,12 +499,14 @@ app.post('/api/office/orders', async (req, res) => {
       if (!description) return res.status(400).json({ error: 'Custom lines need a description.' });
     }
     if (!(unit >= 0 && unit < 1000000)) return res.status(400).json({ error: `Check the price for “${description}”.` });
+    const note = clean(it.note, 150);
+    if (note) { description = `${description} — NOTE: ${note}`; meta = { ...meta, note }; }
     lines.push({ description, unit, quantity, meta });
   }
   if (!lines.length) return res.status(400).json({ error: 'Add at least one item.' });
   if (!lines.some((l) => l.unit > 0)) return res.status(400).json({ error: 'The order total can’t be $0.' });
 
-  const howLabel = fulfilment === 'delivery' ? `Delivery to: ${address}` : 'Pick up – 60-68 Hampstead Road, Auburn NSW';
+  const howLabel = fulfilment === 'delivery' ? `Delivery to: ${address}` : PICKUP_LABEL;
   try {
     let customer = null;
     if (email) customer = (await stripe.customers.list({ email, limit: 1 })).data[0] || null;
@@ -433,7 +538,9 @@ app.get('/api/order/:sessionId', async (req, res) => {
   if (!stripe) return res.status(503).json({ error: 'Stripe not configured' });
   try {
     const s = await stripe.checkout.sessions.retrieve(req.params.sessionId);
-    res.json({ reference: s.id.slice(-8).toUpperCase(), email: s.customer_details?.email, total: s.amount_total / 100, status: s.payment_status });
+    const em = s.customer_details?.email || '';
+    const masked = em.replace(/^(.)[^@]*(@.+)$/, '$1•••$2'); // the link is shareable, so don't reveal the full address
+    res.json({ reference: s.id.slice(-8).toUpperCase(), email: masked, total: s.amount_total / 100, status: s.payment_status });
   } catch {
     res.status(404).json({ error: 'Order not found' });
   }

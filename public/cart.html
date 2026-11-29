@@ -8,18 +8,41 @@
 <div class="page-head"><div class="wrap"><div class="crumbs"><a href="/">Home</a> / Cart</div><h1>Your cart</h1></div></div>
 <section><div class="wrap" id="cart">Loading…</div></section>
 <script>
-let stripeEnabled = false;
+let stripeEnabled = false, quote = null, quoteErr = '';
+// The customer's pick-up / delivery choice is remembered in this browser.
+const pref = (() => { try { return JSON.parse(localStorage.getItem('bh_fulfilment')) || {}; } catch { return {}; } })();
+let fulfilment = pref.fulfilment === 'delivery' ? 'delivery' : 'pickup', postcode = pref.postcode || '', suburb = pref.suburb || '';
+const savePref = () => { try { localStorage.setItem('bh_fulfilment', JSON.stringify({ fulfilment, postcode, suburb })); } catch {} };
+
 fetch('/api/config').then((r) => r.json()).then((c) => { stripeEnabled = c.stripeEnabled; render(); });
+
+async function getQuote() {
+  quote = null; quoteErr = '';
+  if (fulfilment !== 'delivery' || !/^\d{4}$/.test(postcode)) return;
+  try {
+    const res = await fetch('/api/delivery-quote', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ postcode, items: Cart.get() }) });
+    const d = await res.json();
+    if (!res.ok) throw new Error(d.error || 'Could not calculate delivery');
+    quote = d;
+    if (!suburb && d.suburbs.length === 1) suburb = d.suburbs[0];
+  } catch (e) { quoteErr = e.message; }
+}
 
 async function render() {
   const cat = await getCatalog();
-  // Drop anything no longer in the catalogue (e.g. after a product update).
   const rows = Cart.get().map((i) => ({ ...i, ...cat.variants[i.variantId] })).filter((r) => r.product);
   if (rows.length !== Cart.get().length) Cart.save(rows.map(({ variantId, qty }) => ({ variantId, qty })));
   const el = document.getElementById('cart');
   if (!rows.length) { el.innerHTML = '<p>Your cart is empty.</p><a class="btn" href="/shop">Continue shopping</a>'; return; }
+  await getQuote();
+  rows.forEach((r) => { r.unit = unitPrice(r.variant, r.qty); });
   const problems = rows.filter((r) => !r.variant.available || !(r.variant.price > 0));
-  const total = rows.reduce((s, r) => s + r.variant.price * r.qty, 0);
+  const itemsTotal = rows.reduce((s, r) => s + r.unit * r.qty, 0);
+  const deliveryKnown = fulfilment === 'delivery' && quote && quote.payOnline;
+  const total = itemsTotal + (deliveryKnown ? quote.fee : 0);
+  const canPayOnline = stripeEnabled && !problems.length && (fulfilment === 'pickup' || deliveryKnown);
+  const canInPerson = stripeEnabled && !problems.length && (fulfilment === 'pickup' || !!quote);
+
   el.innerHTML = `<div class="cart-layout"><div>
     <table class="cart">
       <tr><th class="hide-sm"></th><th>Product</th><th class="hide-sm">Price</th><th>Qty</th><th>Total</th><th></th></tr>
@@ -27,56 +50,97 @@ async function render() {
         <td class="hide-sm"><img src="${esc(r.variant.image || r.product.images[0] || '/img/logo.png')}" alt=""></td>
         <td><a href="/product?handle=${encodeURIComponent(r.product.handle)}">${esc(r.product.title)}</a>
           ${r.variant.options.length && r.variant.title !== r.product.title ? `<div class="muted">${esc(r.variant.title)}</div>` : ''}
+          ${r.unit < r.variant.price ? `<div class="stock">Bulk price applied: ${money(r.unit)} each (was ${money(r.variant.price)})</div>` : ''}
+          ${(r.variant.tiers || []).length && r.unit === r.variant.price ? `<div class="muted">Buy ${r.variant.tiers[0].minQty}+ for ${money(r.variant.tiers[0].price)} each</div>` : ''}
           ${!r.variant.available ? '<div class="error">Sold out – please remove</div>' : ''}</td>
-        <td class="hide-sm">${money(r.variant.price)}</td>
+        <td class="hide-sm">${money(r.unit)}</td>
         <td><input type="number" min="1" value="${r.qty}" data-v="${esc(r.variantId)}" class="q" aria-label="Quantity"></td>
-        <td><strong>${money(r.variant.price * r.qty)}</strong></td>
+        <td><strong>${money(r.unit * r.qty)}</strong></td>
         <td><button class="remove" data-v="${esc(r.variantId)}">✕ Remove</button></td>
       </tr>`).join('')}
     </table>
     <p><a href="/shop">← Continue shopping</a></p>
+
+    <div class="summary" style="margin-top:20px">
+      <h2 style="margin-top:0;font-size:22px">Pick up or delivery?</h2>
+      <label class="check"><input type="radio" name="ful" value="pickup" ${fulfilment === 'pickup' ? 'checked' : ''}> <span><strong>Pick up</strong> from our warehouse at 60-68 Hampstead Road, Auburn — free. Collect any time during opening hours (closed public holidays). Please collect within 7 days of your order being ready; a $100 storage charge may apply after that.</span></label>
+      <label class="check" style="margin-top:8px"><input type="radio" name="ful" value="delivery" ${fulfilment === 'delivery' ? 'checked' : ''}> <span><strong>Delivery</strong> — enter your postcode to see the price.</span></label>
+      <div id="del-box" ${fulfilment === 'delivery' ? '' : 'hidden'} style="margin-top:12px">
+        <div class="form" style="grid-template-columns:140px 1fr">
+          <div><label for="pc">Postcode</label><input id="pc" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" value="${esc(postcode)}" autocomplete="postal-code"></div>
+          <div><label for="sub">Suburb</label>${quote && quote.suburbs.length > 1
+            ? `<select id="sub">${quote.suburbs.map((x) => `<option ${x === suburb ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select>`
+            : `<input id="sub" value="${esc(suburb)}" autocomplete="address-level2">`}</div>
+        </div>
+        ${quoteErr ? `<p class="error">${esc(quoteErr)}</p>` : ''}
+        ${quote ? (quote.payOnline
+          ? `<p class="stock" style="font-size:16px"><strong>Delivery to ${esc(suburb || quote.suburbs[0])} ${esc(quote.postcode)}: ${money(quote.fee)}</strong> <span class="muted">(${esc(quote.message)}, inc GST)</span></p>`
+          : `<div class="alert"><strong>Delivery to ${esc(quote.postcode)} is priced by our office.</strong> ${esc(quote.message)} Choose <em>Order now, pay in person</em> below and we’ll call you with the delivery cost, or call 1300 242 799.</div>`) : ''}
+        <ul class="muted" style="font-size:14px;margin:8px 0 0;padding-left:18px">
+          <li>Delivered within 2 business days of payment; we’ll message you the day before.</li>
+          <li>Someone must be on site to help unload. Delays over 30 minutes may cost $100; if no one is there, a second delivery is charged.</li>
+          <li>Large loads or crane deliveries are quoted separately — we’ll call you if needed.</li>
+        </ul>
+        <p class="muted" style="font-size:13px;margin:6px 0 0">Full details: <a href="/policies#delivery">delivery policy</a>.</p>
+      </div>
+    </div>
   </div>
   <div class="summary">
-    <div class="row"><span>Subtotal</span><span>${money(total)}</span></div>
-    <div class="row muted"><span>Pick-up / delivery</span><span>Chosen at checkout</span></div>
+    <div class="row"><span>Items</span><span>${money(itemsTotal)}</span></div>
+    <div class="row muted"><span>${fulfilment === 'delivery' ? 'Delivery' : 'Pick up'}</span><span>${fulfilment === 'pickup' ? 'Free' : deliveryKnown ? money(quote.fee) : quote ? 'To be confirmed' : 'Enter postcode'}</span></div>
     <div class="row total"><span>Total</span><span>${money(total)}</span></div>
     <p class="muted" style="margin:4px 0 16px">Includes GST of ${money(total / 11)}</p>
     ${stripeEnabled ? '' : '<div class="alert">Ordering online isn’t switched on yet. Call 1300 242 799 to order.</div>'}
     <p id="err" class="error"></p>
-    <button class="btn block" id="checkout" ${stripeEnabled && !problems.length ? '' : 'disabled'}>Pay online now →</button>
+    <button class="btn block" id="checkout" ${canPayOnline ? '' : 'disabled'}>Pay online now →</button>
     <p class="muted" style="text-align:center;margin:8px 0 14px">🔒 Card, Apple Pay, Google Pay, Afterpay &amp; Zip</p>
-    <button class="btn ghost block" id="inperson-btn" ${stripeEnabled && !problems.length ? '' : 'disabled'}>Order now, pay in person</button>
-    <p class="muted" style="text-align:center;margin:8px 0 0">Pay when you collect from our Auburn store</p>
+    <button class="btn ghost block" id="inperson-btn" ${canInPerson ? '' : 'disabled'}>Order now, pay in person</button>
+    <p class="muted" style="text-align:center;margin:8px 0 0">${fulfilment === 'delivery' ? 'Pay by card or cash on delivery' : 'Pay when you collect from our Auburn store'}</p>
+    <p class="muted" style="font-size:12px;margin:14px 0 0">Returns within 7 days, unused with receipt. Cut-to-size, custom items and EPS roof panels can’t be returned. <a href="/policies#returns">Returns policy</a></p>
   </div></div>
 
   <div id="inperson" class="summary" style="margin-top:24px" hidden>
     <h2 style="margin-top:0">Order now, pay in person</h2>
-    <p class="muted">We’ll get your order ready and you pay by card or cash when you collect it. We’ll call you to confirm.</p>
+    <p class="muted">${fulfilment === 'delivery'
+      ? `We’ll call you to confirm your delivery${deliveryKnown ? '' : ' cost and'} day. Pay by card or cash on delivery.`
+      : 'We’ll get your order ready and call you. Pay by card or cash when you collect it.'}</p>
     <form class="form" id="inperson-form">
       <div><label for="ip-name">Name</label><input id="ip-name" name="name" required autocomplete="name"></div>
       <div><label for="ip-phone">Phone</label><input id="ip-phone" name="phone" type="tel" required autocomplete="tel"></div>
       <div class="full"><label for="ip-email">Email</label><input id="ip-email" name="email" type="email" required autocomplete="email"></div>
-      <div class="full"><label>How will you get your order?</label>
-        <label style="font-weight:400"><input type="radio" name="fulfilment" value="pickup" checked style="width:auto"> Pick up from 60-68 Hampstead Road, Auburn</label>
-        <label style="font-weight:400"><input type="radio" name="fulfilment" value="delivery" style="width:auto"> Delivery – we’ll call to confirm the delivery cost, pay on delivery</label></div>
-      <div class="full" id="ip-address-wrap" hidden><label for="ip-address">Delivery address</label><input id="ip-address" name="address" autocomplete="street-address"></div>
-      <div class="full"><label for="ip-notes">Notes (optional)</label><textarea id="ip-notes" name="notes" rows="3" placeholder="Preferred pick-up time, cut lengths, anything else…"></textarea></div>
+      ${fulfilment === 'delivery' ? `<div class="full"><label for="ip-address">Street address in ${esc(suburb || '')} ${esc(postcode)}</label><input id="ip-address" name="address" required autocomplete="address-line1" placeholder="e.g. 12 Smith Street"></div>` : ''}
+      <div class="full"><label for="ip-notes">Notes (optional)</label><textarea id="ip-notes" name="notes" rows="3" placeholder="Preferred day/time, cut lengths, site access…"></textarea></div>
       <input name="website" tabindex="-1" autocomplete="off" style="position:absolute;left:-9999px" aria-hidden="true">
-      <div class="full"><p id="ip-err" class="error"></p><button class="btn" type="submit" id="ip-submit">Place order – ${money(total)}</button></div>
+      <div class="full"><p id="ip-err" class="error"></p><button class="btn" type="submit" id="ip-submit">Place order – ${money(total)}${fulfilment === 'delivery' && !deliveryKnown ? ' + delivery' : ''}</button></div>
     </form>
   </div>`;
+
   el.querySelectorAll('.q').forEach((i) => i.onchange = () => { Cart.set(i.dataset.v, Math.max(1, parseInt(i.value) || 1)); render(); });
   el.querySelectorAll('.remove').forEach((b) => b.onclick = () => { Cart.remove(b.dataset.v); render(); });
+  el.querySelectorAll('[name=ful]').forEach((r) => r.onchange = () => { fulfilment = r.value; savePref(); render(); });
+  const pc = document.getElementById('pc'), sub = document.getElementById('sub');
+  if (pc) pc.onchange = () => { postcode = pc.value.trim(); suburb = ''; savePref(); render(); };
+  if (sub) sub.onchange = () => { suburb = sub.value.trim(); savePref(); render(); };
   document.getElementById('checkout').onclick = checkout;
   const panel = document.getElementById('inperson');
   document.getElementById('inperson-btn').onclick = () => { panel.hidden = false; panel.scrollIntoView({ behavior: 'smooth' }); document.getElementById('ip-name').focus(); };
-  const form = document.getElementById('inperson-form');
-  form.querySelectorAll('[name=fulfilment]').forEach((r) => r.onchange = () => {
-    const delivery = form.fulfilment.value === 'delivery';
-    document.getElementById('ip-address-wrap').hidden = !delivery;
-    document.getElementById('ip-address').required = delivery;
-  });
-  form.onsubmit = placeInPersonOrder;
+  document.getElementById('inperson-form').onsubmit = placeInPersonOrder;
+}
+
+const orderBody = () => ({ items: Cart.get(), fulfilment, postcode, suburb });
+
+async function checkout() {
+  const btn = document.getElementById('checkout');
+  btn.disabled = true; btn.textContent = 'Redirecting to payment…';
+  try {
+    const res = await fetch('/api/checkout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(orderBody()) });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Checkout failed');
+    location.href = data.url;
+  } catch (e) {
+    document.getElementById('err').textContent = e.message;
+    btn.disabled = false; btn.textContent = 'Pay online now →';
+  }
 }
 
 async function placeInPersonOrder(e) {
@@ -86,28 +150,14 @@ async function placeInPersonOrder(e) {
   document.getElementById('ip-err').textContent = '';
   try {
     const data = Object.fromEntries(new FormData(e.target));
-    const res = await fetch('/api/order-in-person', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...data, items: Cart.get() }) });
+    const res = await fetch('/api/order-in-person', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...data, ...orderBody() }) });
     const out = await res.json();
     if (!res.ok) throw new Error(out.error || 'Could not place order');
     Cart.clear();
-    location.href = `/order-placed?ref=${encodeURIComponent(out.reference)}&total=${out.total}&f=${out.fulfilment}`;
+    location.href = `/order-placed?ref=${encodeURIComponent(out.reference)}&total=${out.total}&f=${out.fulfilment}${out.deliveryToConfirm ? '&dc=1' : ''}`;
   } catch (err) {
     document.getElementById('ip-err').textContent = err.message;
     btn.disabled = false; btn.textContent = label;
-  }
-}
-
-async function checkout() {
-  const btn = document.getElementById('checkout');
-  btn.disabled = true; btn.textContent = 'Redirecting to payment…';
-  try {
-    const res = await fetch('/api/checkout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ items: Cart.get() }) });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Checkout failed');
-    location.href = data.url;
-  } catch (e) {
-    document.getElementById('err').textContent = e.message;
-    btn.disabled = false; btn.textContent = 'Pay online now →';
   }
 }
 </script>
