@@ -59,6 +59,30 @@ app.get('/product', async (req, res) => {
   res.type('html').send(productTemplate.replace('<title>Product – Big Hands Building Supply</title>', head));
 });
 
+// Shop / category pages: same idea as product pages — a real title, description and canonical link per category.
+const shopTemplate = require('fs').readFileSync(path.join(__dirname, 'views/shop.html'), 'utf8');
+const SHOP_HEAD = /<title>Shop – Big Hands Building Supply<\/title>\s*<meta name="description" content="[^"]*">/;
+app.get('/shop', (req, res) => {
+  const handle = String(req.query.cat || ''), q = String(req.query.q || '');
+  const all = catalog.categories.flatMap((c) => [c, ...c.children]);
+  const c = all.find((x) => x.handle === handle);
+  res.set('Cache-Control', 'public, max-age=60, s-maxage=300, stale-while-revalidate=600');
+  if (!c && !q && !handle) return res.type('html').send(shopTemplate);
+  const b = siteBase(req);
+  let head;
+  if (c) {
+    const names = catalog.products.filter((p) => p.categories.includes(c.handle)).map((p) => p.title);
+    const list = names.slice(0, 4).join(', ') + (names.length > 4 ? ' and more' : '');
+    const desc = `${c.title} products from Big Hands Building Supplies, Auburn NSW${list ? ': ' + list : ''}. Buy online — pick up or delivery across Sydney.`;
+    const short = desc.length > 158 ? desc.slice(0, 157).replace(/\s+\S*$/, '') + '…' : desc;
+    head = `<title>${htmlEsc(c.title)} – Big Hands Building Supply</title>\n<meta name="description" content="${htmlEsc(short)}"><link rel="canonical" href="${htmlEsc(b + '/shop?cat=' + encodeURIComponent(c.handle))}">`;
+  } else {
+    // Search results and unknown categories: useful to visitors, but not pages for search engines to list.
+    head = `<title>${q ? 'Search: ' + htmlEsc(q.slice(0, 60)) : 'Shop'} – Big Hands Building Supply</title>\n<meta name="robots" content="noindex, follow">`;
+  }
+  res.type('html').send(shopTemplate.replace(SHOP_HEAD, head));
+});
+
 // Search engines: robots.txt and a sitemap of every page, category and product.
 const siteBase = (req) => `https://${req.headers['x-forwarded-host'] || req.headers.host}`;
 app.get('/robots.txt', (req, res) => res.type('text/plain').send(
