@@ -36,7 +36,8 @@ app.get('/robots.txt', (req, res) => res.type('text/plain').send(
   `User-agent: *\nDisallow: /office\nDisallow: /account\nDisallow: /tradie\nDisallow: /cart\nDisallow: /api/\nSitemap: ${siteBase(req)}/sitemap.xml\n`));
 app.get('/sitemap.xml', (req, res) => {
   const b = siteBase(req), fs = require('fs');
-  const guides = fs.readdirSync(path.join(__dirname, 'public/installation-guides')).filter((f) => f.endsWith('.html') && f !== 'index.html').map((f) => '/installation-guides/' + f.replace(/\.html$/, ''));
+  let guides = [];
+  try { guides = fs.readdirSync(path.join(__dirname, 'public/installation-guides')).filter((f) => f.endsWith('.html') && f !== 'index.html').map((f) => '/installation-guides/' + f.replace(/\.html$/, '')); } catch { /* folder not bundled with the function */ }
   const urls = ['/', '/shop', '/about', '/contact', '/policies', '/installation-guides', ...guides,
     ...catalog.categories.flatMap((c) => [c, ...c.children]).map((c) => '/shop?cat=' + c.handle),
     ...catalog.products.map((p) => '/product?handle=' + p.handle)];
