@@ -24,7 +24,8 @@
       },
       "categories": [
         "accessories"
-      ]
+      ],
+      "title": "Silicone Sealant – Clear"
     },
     "twinwall-roofing-sheet": {
       "categories": [
@@ -36,6 +37,74 @@
       "categories": [
         "structural-product"
       ]
+    },
+    "insulated-pir-roof-panel-10-off-automatically-applied-when-check-out": {
+      "title": "Insulated PIR Roof Panel"
+    },
+    "insulated-eps-panel": {
+      "title": "Insulated EPS Roof Panel",
+      "appendDescription": "<p><strong>Ordering more than 20 panels?</strong> Call us on 1300 242 799 for pricing.</p>"
+    },
+    "wpc-decking": {
+      "title": "3D Wood & Plastic Composite (WPC) Decking"
+    },
+    "insulated-pir-panel": {
+      "title": "Insulated PIR Internal Wall Panel"
+    },
+    "gazabo": {
+      "title": "Gazebo"
+    },
+    "aluminium-bracket": {
+      "title": "Galvanised Steel Bracket"
+    },
+    "aluminium-corner-bracket": {
+      "title": "Galvanised Steel Corner Bracket"
+    },
+    "post-holder": {
+      "title": "Galvanised Steel Post Holder"
+    },
+    "gable-bracket": {
+      "title": "Galvanised Steel Gable Bracket"
+    },
+    "angle-bracket": {
+      "title": "Galvanised Steel Angle Bracket"
+    },
+    "down-pipe-accessories": {
+      "title": "Downpipe & Accessories"
     }
-  }
+  },
+  "optionNames": {
+    "Color": "Colour",
+    "Colors": "Colour"
+  },
+  "optionValues": {
+    "WindSpray": "Windspray",
+    "Windspray Grey": "Windspray",
+    "gray": "Grey",
+    "cream": "Cream",
+    "surfmist": "Surfmist",
+    "black": "Black",
+    "monument": "Monument",
+    "clear": "Clear",
+    "mill-finish": "Mill Finish",
+    "Blu Grey": "Blue Grey",
+    "Monor Red": "Manor Red",
+    "Receving Channel 50/30/40 4.5m": "Receiving Channel 50/30/40 4.5m",
+    "Receving Chann 50/30/40 6.1m": "Receiving Channel 50/30/40 6.1m",
+    "90° Albow in White": "90° Elbow in White",
+    "45° Albow in White": "45° Elbow in White",
+    "90 Down Pipe 3m in white": "90mm Downpipe 3m in White",
+    "50/100 Colorbond Down Pipe 1.8m": "50/100 Colorbond Downpipe 1.8m",
+    "50/100 Colorbond Down Pipe 2.4m": "50/100 Colorbond Downpipe 2.4m",
+    "50/100 Colorbond Down Pipe 3.6m": "50/100 Colorbond Downpipe 3.6m",
+    "Swing Door – Door Rubber Seal 10m/Roall": "Swing Door – Door Rubber Seal 10m/Roll",
+    "Swing Door – Insulated EPS Door 50mm DoorJam 6m in Surfmist": "Swing Door – Insulated EPS Door 50mm Door Jamb 6m in Surfmist",
+    "Swing Door – Insulated EPS Door 75mm DoorJam 6m in Surfmist": "Swing Door – Insulated EPS Door 75mm Door Jamb 6m in Surfmist",
+    "Decking Wing Metal Bracket 50pics/Bag": "Decking Wing Metal Bracket 50 pcs/Bag",
+    "Self Drilling 14-20 120m 50/Bag": "Self Drilling 14-20 120mm 50/Bag",
+    "3.8": "3.8m",
+    "4.8m.": "4.8m",
+    "5.4m.": "5.4m"
+  },
+  "_optionsAbout": "optionValues: exact option text fixes applied after spaces are tidied and \"--\" becomes \" – \". Skipped for a product if it would make two variants identical."
 }

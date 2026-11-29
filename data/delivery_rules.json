@@ -1,5 +1,6 @@
 {
-  "_source": "Dropbox: /Office Stationary/Company Policy/Delivery fee charge rule-240306.xlsx (prices there are + GST). Edit here to change website delivery pricing.",
+  "_source": "Dropbox: /Office Stationary/Company Policy/Delivery fee charge rule-240306.xlsx (prices there are + GST), plus owner updates Nov 2026 (toll surcharge replaces north/west; crane truck and factory direct rates). Edit here to change delivery pricing.",
+  "_distance": "Road distance and toll use per postcode come from data/delivery_routes.json (fastest route there and back, built by scripts/build_routes.py). Postcodes missing from it fall back to straight-line distance x roadFactor.",
   "origin": { "label": "60-68 Hampstead Road, Auburn NSW 2144", "lat": -33.85187, "lng": 151.02676 },
   "roadFactor": 1.3,
   "gstRate": 0.1,
@@ -8,7 +9,12 @@
     { "maxKm": 30, "name": "Sydney, up to 30 km", "rates": { "normal": 180, "decking": 220, "long": 210 } }
   ],
   "beyond": { "perKmExGst": 2.5, "roundTrip": true, "payOnline": false },
-  "northWest": { "extraExGst": 20, "regions": ["Sydney - Baulkham Hills and Hawkesbury", "Sydney - Blacktown", "Sydney - Outer West and Blue Mountains", "Sydney - North Sydney and Hornsby", "Sydney - Northern Beaches"] },
+  "toll": { "extraExGst": 20, "note": "Added when the fastest route to or from the delivery address uses a toll road." },
+  "trucks": {
+    "standard": { "name": "Standard delivery" },
+    "crane": { "name": "Crane truck (big load)", "rates": { "10": 360, "30": 360 } },
+    "factory": { "name": "Factory direct", "flatExGst": 255 }
+  },
   "categories": {
     "decking": { "handles": ["wpc-decking"] },
     "long": { "handles": ["insulated-eps-panel", "insulated-eps-wall-panel", "insulated-pir-panel", "insulated-pir-roof-panel-10-off-automatically-applied-when-check-out", "rockwool-panel", "rockwool-roof-panel-by-order", "polycarbonate-sheet", "solid-polycarbonate-sheet", "twinwall-roofing-sheet"], "minLengthM": 6 }

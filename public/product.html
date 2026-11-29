@@ -80,7 +80,8 @@ getCatalog().then((cat) => {
       document.getElementById('stock').innerHTML = ''; add.disabled = true; add.textContent = 'Unavailable'; return;
     }
     document.getElementById('price').innerHTML = current.price > 0
-      ? `<span class="price">${money(current.price)}</span> <span class="muted">inc. GST</span>` +
+      ? `<span class="price">${money(salePrice(current))}</span> <span class="muted">inc. GST</span>` +
+        (current.promo && salePrice(current) < current.price ? ` <s class="muted">${money(current.price)}</s><div class="sale-note">🏷 ${current.promo.percent}% off – ${esc(current.promo.name)}${current.promo.ends ? ` · ends ${new Date(current.promo.ends + 'T00:00').toLocaleDateString('en-AU', { day: 'numeric', month: 'short' })}` : ''}</div>` : '') +
         ((current.tiers || []).length ? `<div class="stock" style="margin-top:4px">Bulk pricing: ${current.tiers.map((t) => `${t.minQty}+ for ${money(t.price)} each`).join(' · ')} — applied automatically in your cart</div>` : '')
       : '<span class="price" style="font-size:22px">Price on request</span>';
     document.getElementById('stock').innerHTML = current.available ? '<span class="stock">✔ In Stock</span>' : '<span class="stock out">Sold Out</span>';

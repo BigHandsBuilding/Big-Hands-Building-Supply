@@ -31,7 +31,7 @@
 
   <h2 id="pickup" class="guide-section">Pick-up &amp; storage</h2>
   <ul>
-    <li>Collect from our warehouse at <strong>60-68 Hampstead Road, Auburn</strong> any time during opening hours. We’re closed on public holidays.</li>
+    <li>Collect from our warehouse at <strong>60-68 Hampstead Road, Auburn</strong> any time during opening hours: Monday – Friday 7:00am – 4:30pm, Saturday 7:30am – 1:30pm. Closed Sundays and public holidays.</li>
     <li>We’ll let you know when your order is ready. Please bring your order number.</li>
     <li>A <strong>$100 storage charge</strong> may apply if an order isn’t collected within 7 days of being ready.</li>
   </ul>
@@ -63,8 +63,9 @@ fetch('/api/delivery-rules').then((r) => r.json()).then((d) => {
     ${d.zones.map((z) => `<tr><td>${esc(z.name)}</td><td>${money(z.normal)}</td><td>${money(z.decking)}</td><td>${money(z.long)}</td></tr>`).join('')}
     <tr><td>Over ${d.zones[d.zones.length - 1].maxKm} km</td><td colspan="3">${money(d.perKm)} per km${d.roundTrip ? ' × 2 (return trip)' : ''} — confirmed by our office</td></tr></tbody>`;
   document.getElementById('fee-notes').innerHTML = `
-    <li>North and west areas (${d.northWestRegions.map(esc).join(', ')}): add ${money(d.northWestExtra)}.</li>
-    <li>Large loads and crane-truck deliveries are quoted separately.</li>
+    <li>If the quickest route to or from your address uses a toll road (for example the M4, M2, M7, M8, Lane Cove Tunnel, NorthConnex or the Harbour Bridge/Tunnel): add ${money(d.tollExtra)}. The checkout includes this automatically.</li>
+    <li>Big loads needing our crane truck: ${money(d.crane['10'])} within ${d.zones[0].maxKm} km and ${money(d.crane['30'])} within ${d.zones[1].maxKm} km (plus tolls if any). Further away is quoted by our office.</li>
+    <li>Delivery direct from the factory: ${money(d.factory)}.</li>
     <li>If your order mixes product types, the highest applicable rate applies.</li>`;
 }).catch(() => { document.getElementById('fees').innerHTML = '<tr><td>Call 1300 242 799 for delivery prices.</td></tr>'; });
 </script>

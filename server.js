@@ -1,6 +1,7 @@
 const express = require('express');
 const path = require('path');
 const { catalog, unitPrice } = require('./lib/catalog');
+const { activePromotions, promoFor } = require('./lib/promotions');
 const delivery = require('./lib/delivery');
 
 const PORT = process.env.PORT || 3000;
@@ -25,9 +26,10 @@ const app = express();
 app.use(express.json({ limit: '100kb' }));
 app.use(express.static(path.join(__dirname, 'public'), { extensions: ['html'] }));
 
-app.get('/api/catalog', (req, res) => {
-  res.set('Cache-Control', 'public, max-age=60, s-maxage=300, stale-while-revalidate=600');
-  res.json({ categories: catalog.categories, products: catalog.products });
+app.get('/api/catalog', async (req, res) => {
+  const promotions = await activePromotions();
+  res.set('Cache-Control', 'public, max-age=30, s-maxage=60, stale-while-revalidate=300');
+  res.json({ categories: catalog.categories, products: catalog.products, promotions });
 });
 
 // Search engines: robots.txt and a sitemap of every page, category and product.
@@ -38,7 +40,7 @@ app.get('/sitemap.xml', (req, res) => {
   const b = siteBase(req), fs = require('fs');
   let guides = [];
   try { guides = fs.readdirSync(path.join(__dirname, 'public/installation-guides')).filter((f) => f.endsWith('.html') && f !== 'index.html').map((f) => '/installation-guides/' + f.replace(/\.html$/, '')); } catch { /* folder not bundled with the function */ }
-  const urls = ['/', '/shop', '/about', '/contact', '/policies', '/installation-guides', ...guides,
+  const urls = ['/', '/shop', '/about', '/contact', '/policies', '/projects', '/installation-guides', ...guides,
     ...catalog.categories.flatMap((c) => [c, ...c.children]).map((c) => '/shop?cat=' + c.handle),
     ...catalog.products.map((p) => '/product?handle=' + p.handle)];
   const x = (u) => u.replace(/&/g, '&amp;');
@@ -49,7 +51,7 @@ app.get('/api/config', (req, res) => res.json({ stripeEnabled: !!stripe }));
 
 // Check a cart sent from the browser against the catalogue. Prices always come from the server
 // (including quantity price tiers, e.g. silicone by the box).
-function readCart(body) {
+function readCart(body, promos) {
   const items = Array.isArray(body && body.items) ? body.items.slice(0, 100) : [];
   const byId = new Map();
   for (const item of items) {
@@ -64,7 +66,7 @@ function readCart(body) {
     line.quantity += quantity;
     byId.set(variant.id, line);
   }
-  const lines = [...byId.values()].map((l) => ({ ...l, unit: unitPrice(l.variant, l.quantity) }));
+  const lines = [...byId.values()].map((l) => { const promo = promoFor(l.product, promos); return { ...l, promo, unit: unitPrice(l.variant, l.quantity, promo) }; });
   if (!lines.length) return { error: 'Your cart is empty.' };
   if (lines.some((l) => l.quantity > 9999)) return { error: 'Quantity too large — please call us for bulk orders.' };
   return { lines };
@@ -85,23 +87,25 @@ app.get('/api/delivery-rules', (req, res) => {
   const r = delivery.rules, g = (n) => Math.round(n * (1 + r.gstRate) * 100) / 100;
   res.json({
     zones: r.zones.map((z) => ({ name: z.name, maxKm: z.maxKm, normal: g(z.rates.normal), decking: g(z.rates.decking), long: g(z.rates.long) })),
-    perKm: g(r.beyond.perKmExGst), roundTrip: r.beyond.roundTrip, northWestExtra: g(r.northWest.extraExGst),
-    northWestRegions: r.northWest.regions.map((x) => x.replace(/^Sydney - /, '')), longMinM: r.categories.long.minLengthM,
+    perKm: g(r.beyond.perKmExGst), roundTrip: r.beyond.roundTrip, tollExtra: g(r.toll.extraExGst), longMinM: r.categories.long.minLengthM,
+    crane: Object.fromEntries(Object.entries(r.trucks.crane.rates).map(([k, v]) => [k, g(v)])), factory: g(r.trucks.factory.flatExGst),
   });
 });
 
 // Delivery price for a postcode (used by the cart and the office order form).
-app.post('/api/delivery-quote', (req, res) => {
+app.post('/api/delivery-quote', async (req, res) => {
   const items = Array.isArray(req.body && req.body.items) ? req.body.items : [];
-  const cart = items.length ? readCart(req.body) : { lines: [] };
-  const q = delivery.quote(req.body && req.body.postcode, cart.lines || []);
+  const cart = items.length ? readCart(req.body, await activePromotions()) : { lines: [] };
+  // Crane truck / factory direct are chosen by office staff; the website always quotes standard delivery.
+  const truck = ['crane', 'factory'].includes(req.body && req.body.truck) ? req.body.truck : 'standard';
+  const q = delivery.quote(req.body && req.body.postcode, cart.lines || [], truck);
   if (!q.ok) return res.status(400).json({ error: q.message });
   res.json({ ...q, gstIncluded: true });
 });
 
 app.post('/api/checkout', async (req, res) => {
   if (!stripe) return res.status(503).json({ error: 'Online payment is not configured yet.' });
-  const cart = readCart(req.body);
+  const cart = readCart(req.body, await activePromotions());
   if (cart.error) return res.status(400).json({ error: cart.error });
   const d = deliveryFor(req.body, cart.lines);
   if (d.error) return res.status(400).json({ error: d.error });
@@ -109,7 +113,7 @@ app.post('/api/checkout', async (req, res) => {
     return res.status(400).json({ error: 'Delivery to this postcode is priced by our office. Please choose “Order now, pay in person” and we’ll call you with the delivery cost, or call 1300 242 799.' });
   }
   const BASE_URL = baseUrl(req);
-  const line_items = cart.lines.map(({ product, variant, quantity, unit }) => {
+  const line_items = cart.lines.map(({ product, variant, quantity, unit, promo }) => {
     const image = product.images[0] && BASE_URL.startsWith('https://') ? [BASE_URL + (variant.image || product.images[0])] : undefined;
     return {
       quantity,
@@ -120,6 +124,7 @@ app.post('/api/checkout', async (req, res) => {
         product_data: {
           // Size/colour goes in the name so it shows on receipts, the order desk and packing lists.
           name: itemName(product, variant),
+          ...(promo && unit < variant.price ? { description: `${promo.percent}% off – ${promo.name} (was ${'$' + variant.price.toFixed(2)} each)` } : {}),
           ...(image ? { images: image } : {}),
           metadata: { handle: product.handle, variant_id: variant.id, sku: variant.sku },
         },
@@ -177,7 +182,7 @@ app.post('/api/order-in-person', async (req, res) => {
   const b = req.body || {};
   if (b.website) return res.status(400).json({ error: 'Could not place order.' }); // spam trap field
   if (tooManyOrders(req)) return res.status(429).json({ error: 'Too many orders from this connection. Please call us on 1300 242 799.' });
-  const cart = readCart(b);
+  const cart = readCart(b, await activePromotions());
   if (cart.error) return res.status(400).json({ error: cart.error });
   const name = clean(b.name, 100), email = clean(b.email, 200), phone = clean(b.phone, 40);
   const d = deliveryFor(b, cart.lines);
@@ -492,7 +497,7 @@ app.post('/api/office/orders', async (req, res) => {
       if (!found) return res.status(400).json({ error: 'A product on this order is no longer in the catalogue.' });
       const { product, variant } = found;
       description = itemName(product, variant);
-      unit = it.price != null && it.price !== '' ? Number(it.price) : unitPrice(variant, quantity);
+      unit = it.price != null && it.price !== '' ? Number(it.price) : unitPrice(variant, quantity, promoFor(product, await activePromotions()));
       meta = { handle: product.handle, variant_id: variant.id, sku: variant.sku };
     } else {
       description = clean(it.description, 200);

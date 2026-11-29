@@ -296,3 +296,18 @@ table.admin td { padding: 8px; border-bottom: 1px solid var(--line); vertical-al
   .packing:last-child { page-break-after: auto; break-after: auto; }
   @page { size: A4; margin: 8mm; }
 }
+
+/* Promotions */
+.sale-tag{display:inline-block;background:#c62828;color:#fff;font-size:12px;font-weight:700;padding:2px 7px;border-radius:3px;vertical-align:middle}
+.sale-note{color:#c62828;font-weight:600;margin-top:4px}
+.hours td{padding:2px 16px 2px 0}
+/* Projects gallery */
+.gallery-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:16px;margin-top:16px}
+.gallery-grid figure{margin:0}
+.gallery-grid img{width:100%;aspect-ratio:4/3;object-fit:cover;border-radius:6px;display:block;background:var(--line)}
+.gallery-grid figcaption{font-size:14px;margin-top:6px;color:var(--muted,#555)}
+.lightbox{background:rgba(0,0,0,.88)}
+.lightbox figure{margin:0;max-width:94vw;text-align:center;color:#fff}
+.lightbox img{max-width:94vw;max-height:82vh;border-radius:4px}
+.lb-btn{position:fixed;background:rgba(255,255,255,.15);color:#fff;border:0;font-size:30px;width:48px;height:48px;border-radius:50%;cursor:pointer}
+.lb-prev{left:12px;top:50%}.lb-next{right:12px;top:50%}.lb-close{right:12px;top:12px;font-size:20px}

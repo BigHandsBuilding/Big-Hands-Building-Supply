@@ -50,8 +50,8 @@ async function render() {
         <td class="hide-sm"><img src="${esc(r.variant.image || r.product.images[0] || '/img/logo.png')}" alt=""></td>
         <td><a href="/product?handle=${encodeURIComponent(r.product.handle)}">${esc(r.product.title)}</a>
           ${r.variant.options.length && r.variant.title !== r.product.title ? `<div class="muted">${esc(r.variant.title)}</div>` : ''}
-          ${r.unit < r.variant.price ? `<div class="stock">Bulk price applied: ${money(r.unit)} each (was ${money(r.variant.price)})</div>` : ''}
-          ${(r.variant.tiers || []).length && r.unit === r.variant.price ? `<div class="muted">Buy ${r.variant.tiers[0].minQty}+ for ${money(r.variant.tiers[0].price)} each</div>` : ''}
+          ${r.unit < r.variant.price ? `<div class="stock">${r.variant.promo && r.unit === salePrice(r.variant) ? `${r.variant.promo.percent}% off – ${esc(r.variant.promo.name)}` : 'Bulk price applied'}: ${money(r.unit)} each (was ${money(r.variant.price)})</div>` : ''}
+          ${(r.variant.tiers || []).length && r.qty < r.variant.tiers[0].minQty && r.variant.tiers[0].price < r.unit ? `<div class="muted">Buy ${r.variant.tiers[0].minQty}+ for ${money(r.variant.tiers[0].price)} each</div>` : ''}
           ${!r.variant.available ? '<div class="error">Sold out – please remove</div>' : ''}</td>
         <td class="hide-sm">${money(r.unit)}</td>
         <td><input type="number" min="1" value="${r.qty}" data-v="${esc(r.variantId)}" class="q" aria-label="Quantity"></td>
@@ -63,7 +63,7 @@ async function render() {
 
     <div class="summary" style="margin-top:20px">
       <h2 style="margin-top:0;font-size:22px">Pick up or delivery?</h2>
-      <label class="check"><input type="radio" name="ful" value="pickup" ${fulfilment === 'pickup' ? 'checked' : ''}> <span><strong>Pick up</strong> from our warehouse at 60-68 Hampstead Road, Auburn — free. Collect any time during opening hours (closed public holidays). Please collect within 7 days of your order being ready; a $100 storage charge may apply after that.</span></label>
+      <label class="check"><input type="radio" name="ful" value="pickup" ${fulfilment === 'pickup' ? 'checked' : ''}> <span><strong>Pick up</strong> from our warehouse at 60-68 Hampstead Road, Auburn — free. Collect any time during opening hours (Mon–Fri 7:00am–4:30pm, Sat 7:30am–1:30pm; closed Sundays and public holidays). Please collect within 7 days of your order being ready; a $100 storage charge may apply after that.</span></label>
       <label class="check" style="margin-top:8px"><input type="radio" name="ful" value="delivery" ${fulfilment === 'delivery' ? 'checked' : ''}> <span><strong>Delivery</strong> — enter your postcode to see the price.</span></label>
       <div id="del-box" ${fulfilment === 'delivery' ? '' : 'hidden'} style="margin-top:12px">
         <div class="form" style="grid-template-columns:140px 1fr">

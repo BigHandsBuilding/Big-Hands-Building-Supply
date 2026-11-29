@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Projects – Big Hands Building Supply</title>
+<meta name="description" content="Pergolas, carports, decking, fencing and insulated roofs built across Sydney with Big Hands Building Supplies materials.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Karla:wght@400;600&family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/styles.css"><script src="/app.js"></script>
+</head><body>
+<div class="page-head"><div class="wrap">
+  <div class="crumbs"><a href="/">Home</a> / Projects</div>
+  <h1>Projects built with Big Hands</h1>
+  <p class="muted" style="margin:0">Real jobs by Sydney builders and installers using our materials. Like what you see? <a href="/contact#quote">Get a quote</a> or <a href="/post-job">find an installer</a>.</p>
+</div></div>
+<section><div class="wrap">
+  <div class="chips" id="cats"></div>
+  <div class="gallery-grid" id="grid">Loading projects…</div>
+</div></section>
+<script>
+const GALLERY_BASE = 'https://aynhkquiqziiyzpadqme.supabase.co';
+const photoUrl = (path) => `${GALLERY_BASE}/storage/v1/object/public/gallery/${path.split('/').map(encodeURIComponent).join('/')}`;
+let photos = [], cat = qs('cat') || '';
+
+async function load() {
+  try {
+    const r = await fetch(`${GALLERY_BASE}/rest/v1/gallery_photos?select=id,path,caption,category&published=eq.true&order=sort.asc,created_at.desc`,
+      { headers: { apikey: 'sb_publishable__WDdYGSR175rQKCWMEkbsQ_20hH5azp' } });
+    if (!r.ok) throw new Error();
+    photos = await r.json();
+  } catch { document.getElementById('grid').innerHTML = '<p>Projects couldn’t be loaded right now. Please try again shortly.</p>'; return; }
+  draw();
+}
+
+function draw() {
+  const cats = [...new Set(photos.map((p) => p.category))].sort();
+  document.getElementById('cats').innerHTML = cats.length > 1 ? ['', ...cats].map((c) =>
+    `<a href="#" class="chip ${c === cat ? 'active' : ''}" data-cat="${esc(c)}">${c ? esc(c) : 'All projects'}</a>`).join('') : '';
+  document.querySelectorAll('[data-cat]').forEach((a) => a.onclick = (e) => { e.preventDefault(); cat = a.dataset.cat; draw(); });
+  const list = photos.filter((p) => !cat || p.category === cat);
+  document.getElementById('grid').innerHTML = list.length ? list.map((p, i) => `
+    <figure><a href="#" data-i="${i}"><img src="${esc(photoUrl(p.path))}" alt="${esc(p.caption || p.category)}" loading="lazy"></a>
+    <figcaption>${esc(p.caption || p.category)}</figcaption></figure>`).join('') : '<p>New project photos are coming soon.</p>';
+  document.querySelectorAll('[data-i]').forEach((a) => a.onclick = (e) => { e.preventDefault(); open(list, +a.dataset.i); });
+}
+
+function open(list, i) {
+  const bg = document.createElement('div');
+  bg.className = 'modal-bg lightbox';
+  const show = () => {
+    const p = list[i];
+    bg.innerHTML = `<figure><img src="${esc(photoUrl(p.path))}" alt="${esc(p.caption || p.category)}"><figcaption>${esc(p.caption || p.category)} · ${i + 1} of ${list.length}</figcaption></figure>
+      <button class="lb-btn lb-prev" aria-label="Previous">‹</button><button class="lb-btn lb-next" aria-label="Next">›</button><button class="lb-btn lb-close" aria-label="Close">✕</button>`;
+    bg.querySelector('.lb-prev').onclick = (e) => { e.stopPropagation(); i = (i - 1 + list.length) % list.length; show(); };
+    bg.querySelector('.lb-next').onclick = (e) => { e.stopPropagation(); i = (i + 1) % list.length; show(); };
+    bg.querySelector('.lb-close').onclick = close;
+  };
+  const key = (e) => { if (e.key === 'Escape') close(); if (e.key === 'ArrowLeft') bg.querySelector('.lb-prev').click(); if (e.key === 'ArrowRight') bg.querySelector('.lb-next').click(); };
+  function close() { bg.remove(); document.removeEventListener('keydown', key); }
+  bg.onclick = (e) => { if (e.target === bg) close(); };
+  document.addEventListener('keydown', key);
+  document.body.appendChild(bg); show();
+}
+load();
+</script>
+</body></html>

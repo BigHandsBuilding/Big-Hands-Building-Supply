@@ -26,8 +26,8 @@ async function start() {
   if (!me || me.role !== 'admin') { root.innerHTML = '<p>This page is for Big Hands office staff only. <a href="/account">Go to my account</a></p>'; return; }
   const { data } = await sb.from('settings').select('key, value');
   settings = Object.fromEntries((data || []).map((r) => [r.key, r.value]));
-  root.innerHTML = `<div class="tabs"><button data-tab="orders" class="active">Orders</button><button data-tab="enquiries">Enquiries</button><button data-tab="customers">Customers</button><button data-tab="jobs">Installer jobs</button><button data-tab="tradies">Tradies</button><button data-tab="staff">Staff</button><button data-tab="settings">Settings</button></div><div id="tab"></div>`;
-  const tabs = { orders: renderOrders, enquiries: renderEnquiries, customers: renderCustomers, jobs: renderJobs, tradies: renderTradies, staff: renderStaff, settings: renderSettings };
+  root.innerHTML = `<div class="tabs"><button data-tab="orders" class="active">Orders</button><button data-tab="enquiries">Enquiries</button><button data-tab="customers">Customers</button><button data-tab="jobs">Installer jobs</button><button data-tab="tradies">Tradies</button><button data-tab="promotions">Promotions</button><button data-tab="gallery">Gallery</button><button data-tab="staff">Staff</button><button data-tab="settings">Settings</button></div><div id="tab"></div>`;
+  const tabs = { orders: renderOrders, enquiries: renderEnquiries, customers: renderCustomers, jobs: renderJobs, tradies: renderTradies, promotions: renderPromotions, gallery: renderGallery, staff: renderStaff, settings: renderSettings };
   root.querySelectorAll('[data-tab]').forEach((b) => b.onclick = () => {
     root.querySelectorAll('[data-tab]').forEach((x) => x.classList.toggle('active', x === b));
     currentTab = b.dataset.tab; tabs[b.dataset.tab]();
@@ -209,7 +209,7 @@ function packingList(o) {
   const shipDate = delivery && ddate(o) ? d(ddate(o) + 'T00:00') : '';
   const terms = o.paid ? 'Prepaid' : o.payUrl ? 'Payment link sent' : delivery ? 'Pay on delivery' : 'Pay on pick-up';
   const items = o.items || [];
-  const totalItems = items.filter((i) => !/^Delivery – /.test(i.description)).reduce((n, i) => n + (Number(i.quantity) || 0), 0);
+  const totalItems = items.filter((i) => !/^Delivery( \([^)]*\))? – /.test(i.description)).reduce((n, i) => n + (Number(i.quantity) || 0), 0);
   return `<div class="packing slip">
     <div class="pk-head">
       <div style="display:flex;gap:14px;align-items:center"><img src="/img/logo.png" alt="" style="height:64px">
@@ -224,10 +224,10 @@ function packingList(o) {
     <table class="slip-info"><thead><tr><th>Your No.</th><th>Ship Via</th><th>COD</th><th>Prepaid</th><th>Ship Date</th><th>Terms</th><th>Date</th></tr></thead>
       <tbody><tr><td></td><td>${delivery ? 'Packing/ Delivery' : 'Packing/ Pick Up'}</td><td>${!o.paid && delivery ? 'X' : ''}</td><td>${o.paid ? 'X' : ''}</td><td>${shipDate}</td><td>${terms}</td><td>${d(o.created * 1000)}</td></tr></tbody></table>
     <table class="pk-items"><thead><tr><th style="width:70px;text-align:right">QTY</th><th style="width:170px">ITEM NO.</th><th>DESCRIPTION</th><th style="width:70px">✓</th></tr></thead>
-      <tbody>${items.map((i) => { const isDel = /^Delivery – /.test(i.description); return `<tr><td class="pk-qty" style="text-align:right">${i.quantity}</td><td>${esc(i.sku || '')}</td><td>${itemHtml(i.description)}</td><td class="pk-box">${isDel ? '' : '☐'}</td></tr>`; }).join('')}</tbody></table>
+      <tbody>${items.map((i) => { const isDel = /^Delivery( \([^)]*\))? – /.test(i.description); return `<tr><td class="pk-qty" style="text-align:right">${i.quantity}</td><td>${esc(i.sku || '')}</td><td>${itemHtml(i.description)}</td><td class="pk-box">${isDel ? '' : '☐'}</td></tr>`; }).join('')}</tbody></table>
     <table class="slip-foot"><tr>
       <td style="width:38%"><div><strong>Total Items: ${totalItems}</strong></div><div class="slip-label" style="margin-top:8px">Comment</div>${o.notes ? esc(o.notes) : '&nbsp;'}</td>
-      <td>If you need to change the delivery date or address, please contact our office on 02 7901 9150 at least 48 hours before the scheduled delivery. A $100 storage charge may apply if the ordered item isn’t picked up within 7 days after the order is available.${delivery ? ' Someone must be on site to help unload.' : ''}</td>
+      <td>If you need to change the delivery date or address, please contact our office on 02 7901 9150 or 1300 242 799 at least 48 hours before the scheduled delivery. A $100 storage charge may apply if the ordered item isn’t picked up within 7 days after the order is available.${delivery ? ' Someone must be on site to help unload.' : ''}</td>
     </tr><tr><td colspan="2"><strong>Customer ABN:</strong></td></tr></table>
     ${!o.paid && !o.cancelled ? `<div class="pk-notes"><strong>⚠ NOT YET PAID</strong> — collect ${money(o.total)} before handing over.</div>` : ''}
     <table class="pk-sign"><tr><td>Approved By Customer:</td><td>Approved By Bighands Storeman:</td></tr></table>
@@ -399,6 +399,151 @@ async function renderStaff() {
     if (!confirm(`Remove office access for ${email}? Their account becomes a normal customer account.`)) return;
     const { error } = await sb.from('staff_roles').delete().eq('email', email);
     if (error) alert(friendlyError(error)); renderStaff();
+  });
+}
+
+/* ================= Promotions ================= */
+const fmtDay = (d) => d ? new Date(d + 'T00:00').toLocaleDateString('en-AU', { day: 'numeric', month: 'short', year: 'numeric' }) : '';
+const sydToday = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Australia/Sydney' }).format(new Date());
+async function renderPromotions() {
+  const tab = document.getElementById('tab'), seq = ++tabSeq;
+  tab.innerHTML = 'Loading…';
+  const [cat, { data: promos, error }] = await Promise.all([getCatalog(), sb.from('promotions').select('*').order('created_at', { ascending: false })]);
+  if (seq !== tabSeq) return;
+  if (error) { tab.innerHTML = `<p class="error">${esc(friendlyError(error))}</p>`; return; }
+  const allCats = cat.categories.flatMap((c) => [c, ...c.children]);
+  const catTitle = (h) => (allCats.find((c) => c.handle === h) || { title: h }).title;
+  const prodTitle = (h) => (cat.byHandle[h] || { title: h + ' (removed)' }).title;
+  const today = sydToday();
+  const state = (p) => !p.active ? ['Stopped', 'due'] : p.starts_on > today ? ['Starts ' + fmtDay(p.starts_on), 'due'] : p.ends_on && p.ends_on < today ? ['Ended', ''] : ['Running now', 'paid'];
+  const picked = new Set();
+  tab.innerHTML = `
+    <div class="info-box" style="margin-bottom:16px">Promotions take a % off the regular price on the website, at checkout and in phone/counter orders. Prices update on the site within about a minute. If a product also has bulk pricing, the customer gets whichever price is lower (they don’t add together).</div>
+    <form class="form" id="pr-form" style="max-width:820px">
+      <div><label for="pr-name">Promotion name (customers see this)</label><input id="pr-name" required maxlength="80" placeholder="e.g. Christmas decking sale"></div>
+      <div><label for="pr-pct">% off</label><input id="pr-pct" type="number" min="1" max="90" step="0.5" required placeholder="10"></div>
+      <div><label for="pr-start">Starts</label><input id="pr-start" type="date" required value="${today}"></div>
+      <div><label for="pr-end">Ends (leave blank to run until stopped)</label><input id="pr-end" type="date"></div>
+      <div class="full"><label>Applies to</label>
+        <label class="check"><input type="radio" name="pr-scope" value="products" checked> Selected products</label>
+        <label class="check"><input type="radio" name="pr-scope" value="categories"> Whole categories</label>
+        <label class="check"><input type="radio" name="pr-scope" value="all"> Everything in the shop</label></div>
+      <div class="full" id="pr-products"><input id="pr-search" type="search" placeholder="Search products to add…" style="width:100%" autocomplete="off">
+        <div id="pr-hits" style="max-height:200px;overflow:auto"></div><div id="pr-picked" class="chips" style="margin-top:8px"></div></div>
+      <div class="full" id="pr-cats" hidden>${allCats.map((c) => `<label class="check" style="display:inline-flex;margin-right:14px"><input type="checkbox" value="${esc(c.handle)}"> ${esc(c.title)}</label>`).join('')}</div>
+      <div class="full"><p id="pr-msg" class="error"></p><button class="btn">Start promotion</button></div>
+    </form>
+    <h3 style="margin-top:28px">All promotions</h3>
+    ${promos.length ? `<div class="table-scroll"><table class="admin"><thead><tr><th>Promotion</th><th>Discount</th><th>Applies to</th><th>Dates</th><th>Status</th><th></th></tr></thead><tbody>
+      ${promos.map((p) => { const [t, c] = state(p); return `<tr><td><strong>${esc(p.name)}</strong><br><span class="muted">by ${esc(p.created_by || '')}</span></td><td>${Number(p.percent)}% off</td>
+        <td style="max-width:320px">${p.scope === 'all' ? 'Everything' : p.scope === 'categories' ? p.categories.map((h) => esc(catTitle(h))).join(', ') : p.handles.map((h) => esc(prodTitle(h))).join('<br>')}</td>
+        <td>${fmtDay(p.starts_on)} – ${p.ends_on ? fmtDay(p.ends_on) : 'until stopped'}</td><td><span class="status ${c}">${t}</span></td>
+        <td>${p.active ? `<button class="remove" data-stop="${p.id}">Stop</button>` : `<button class="remove" data-restart="${p.id}">Restart</button>`} <button class="remove" data-del="${p.id}">Delete</button></td></tr>`; }).join('')}
+    </tbody></table></div>` : '<p class="muted">No promotions yet.</p>'}`;
+  const $f = (s) => tab.querySelector(s);
+  tab.querySelectorAll('[name=pr-scope]').forEach((r) => r.onchange = () => {
+    const v = tab.querySelector('[name=pr-scope]:checked').value; $f('#pr-products').hidden = v !== 'products'; $f('#pr-cats').hidden = v !== 'categories';
+  });
+  const drawPicked = () => {
+    $f('#pr-picked').innerHTML = [...picked].map((h) => `<a href="#" class="chip active" data-unpick="${esc(h)}">${esc(prodTitle(h))} ✕</a>`).join('');
+    tab.querySelectorAll('[data-unpick]').forEach((a) => a.onclick = (e) => { e.preventDefault(); picked.delete(a.dataset.unpick); drawPicked(); });
+  };
+  $f('#pr-search').oninput = () => {
+    const words = $f('#pr-search').value.toLowerCase().split(/\s+/).filter(Boolean);
+    const hits = words.length ? cat.products.filter((p) => words.every((w) => p.title.toLowerCase().includes(w))).slice(0, 15) : [];
+    $f('#pr-hits').innerHTML = hits.map((p) => `<a href="#" data-pick="${esc(p.handle)}" style="display:block;padding:6px 8px;border-bottom:1px solid var(--line)">+ ${esc(p.title)}</a>`).join('');
+    tab.querySelectorAll('[data-pick]').forEach((a) => a.onclick = (e) => { e.preventDefault(); picked.add(a.dataset.pick); drawPicked(); });
+  };
+  $f('#pr-form').onsubmit = async (e) => {
+    e.preventDefault();
+    const msg = $f('#pr-msg'); msg.textContent = '';
+    const scope = tab.querySelector('[name=pr-scope]:checked').value;
+    const row = { name: $f('#pr-name').value.trim(), percent: Number($f('#pr-pct').value), scope, starts_on: $f('#pr-start').value, ends_on: $f('#pr-end').value || null,
+      handles: scope === 'products' ? [...picked] : [], categories: scope === 'categories' ? [...tab.querySelectorAll('#pr-cats input:checked')].map((x) => x.value) : [] };
+    if (scope === 'products' && !row.handles.length) return msg.textContent = 'Search for and add at least one product.';
+    if (scope === 'categories' && !row.categories.length) return msg.textContent = 'Tick at least one category.';
+    if (row.ends_on && row.ends_on < row.starts_on) return msg.textContent = 'The end date is before the start date.';
+    if (scope === 'all' && !confirm(`Take ${row.percent}% off everything in the shop?`)) return;
+    const { error } = await sb.from('promotions').insert(row);
+    if (error) return msg.textContent = friendlyError(error);
+    toast('Promotion saved — live on the website within a minute'); renderPromotions();
+  };
+  const upd = async (id, patch, okMsg) => { const { error } = await sb.from('promotions').update(patch).eq('id', id); if (error) return alert(friendlyError(error)); toast(okMsg); renderPromotions(); };
+  tab.querySelectorAll('[data-stop]').forEach((b) => b.onclick = () => confirm('Stop this promotion now?') && upd(+b.dataset.stop, { active: false }, 'Promotion stopped'));
+  tab.querySelectorAll('[data-restart]').forEach((b) => b.onclick = () => upd(+b.dataset.restart, { active: true }, 'Promotion restarted'));
+  tab.querySelectorAll('[data-del]').forEach((b) => b.onclick = async () => {
+    if (!confirm('Delete this promotion permanently?')) return;
+    const { error } = await sb.from('promotions').delete().eq('id', +b.dataset.del);
+    if (error) return alert(friendlyError(error)); toast('Deleted'); renderPromotions();
+  });
+}
+
+/* ================= Gallery (public Projects page) ================= */
+const GALLERY_CATS = ['Pergola', 'Insulated roof', 'Carport', 'Decking', 'Fencing', 'Polycarbonate & twinwall', 'Cladding & wall panels', 'Other'];
+const galleryUrl = (path) => `${SUPABASE_URL}/storage/v1/object/public/gallery/${path.split('/').map(encodeURIComponent).join('/')}`;
+// Shrinks a photo in the browser (max 1600px, JPEG) so uploads are quick and the site stays fast. Also strips location data.
+function shrinkImage(file, max = 1600) {
+  return new Promise((resolve, reject) => {
+    const img = new Image(), url = URL.createObjectURL(file);
+    img.onload = () => {
+      const k = Math.min(1, max / Math.max(img.width, img.height)), c = document.createElement('canvas');
+      c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); URL.revokeObjectURL(url);
+      c.toBlob((b) => b ? resolve(b) : reject(new Error('Could not read ' + file.name)), 'image/jpeg', 0.82);
+    };
+    img.onerror = () => reject(new Error('Not an image: ' + file.name));
+    img.src = url;
+  });
+}
+async function renderGallery() {
+  const tab = document.getElementById('tab'), seq = ++tabSeq;
+  tab.innerHTML = 'Loading…';
+  const { data: photos, error } = await sb.from('gallery_photos').select('*').order('sort').order('created_at', { ascending: false });
+  if (seq !== tabSeq) return;
+  if (error) { tab.innerHTML = `<p class="error">${esc(friendlyError(error))}</p>`; return; }
+  tab.innerHTML = `
+    <div class="info-box" style="margin-bottom:16px">Photos here appear on the public <a href="/projects" target="_blank">Projects page</a>. Before uploading, check a photo doesn’t show <strong>tradie names or phone numbers, house numbers, number plates or people’s faces</strong>.</div>
+    <form class="form" id="g-form" style="max-width:820px">
+      <div class="full"><label for="g-files">Photos (you can pick several)</label><input id="g-files" type="file" accept="image/*" multiple required></div>
+      <div><label for="g-cat">Type of project</label><select id="g-cat">${GALLERY_CATS.map((c) => `<option>${c}</option>`).join('')}</select></div>
+      <div><label for="g-cap">Caption (optional)</label><input id="g-cap" maxlength="140" placeholder="e.g. 75mm insulated roof pergola, Castle Hill"></div>
+      <div class="full"><p id="g-msg" class="stock"></p><button class="btn" id="g-btn">Upload</button></div>
+    </form>
+    <h3 style="margin-top:28px">${photos.length} photo${photos.length === 1 ? '' : 's'}</h3>
+    <div class="gallery-grid">${photos.map((p) => `<figure style="${p.published ? '' : 'opacity:.5'}"><img src="${esc(galleryUrl(p.path))}" alt="" loading="lazy">
+      <select data-gcat="${p.id}" style="margin-top:6px;width:100%">${[...new Set([...GALLERY_CATS, p.category])].map((c) => `<option ${c === p.category ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
+      <input data-gcap="${p.id}" value="${esc(p.caption)}" maxlength="140" placeholder="Caption" style="width:100%;margin-top:4px">
+      <p style="margin:6px 0 0;display:flex;gap:8px;flex-wrap:wrap"><button class="remove" data-gpub="${p.id}">${p.published ? 'Hide from website' : 'Show on website'}</button> <button class="remove" data-gdel="${p.id}">Delete</button></p></figure>`).join('')}</div>`;
+  const $g = (s) => tab.querySelector(s);
+  $g('#g-form').onsubmit = async (e) => {
+    e.preventDefault();
+    const files = [...$g('#g-files').files], msg = $g('#g-msg'), btn = $g('#g-btn');
+    btn.disabled = true; let done = 0;
+    try {
+      for (const f of files) {
+        msg.textContent = `Uploading ${done + 1} of ${files.length}…`;
+        const blob = await shrinkImage(f);
+        const path = `${new Date().toISOString().slice(0, 10)}/${crypto.randomUUID()}.jpg`;
+        const up = await sb.storage.from('gallery').upload(path, blob, { contentType: 'image/jpeg', upsert: false });
+        if (up.error) throw up.error;
+        const { error } = await sb.from('gallery_photos').insert({ path, category: $g('#g-cat').value, caption: $g('#g-cap').value.trim() });
+        if (error) throw error;
+        done++;
+      }
+      toast(`${done} photo${done === 1 ? '' : 's'} added`); renderGallery();
+    } catch (err) { msg.className = 'error'; msg.textContent = `Uploaded ${done} of ${files.length}. ${friendlyError(err)}`; btn.disabled = false; }
+  };
+  const save = async (id, patch) => { const { error } = await sb.from('gallery_photos').update(patch).eq('id', id); error ? alert(friendlyError(error)) : toast('Saved'); };
+  tab.querySelectorAll('[data-gcat]').forEach((el) => el.onchange = () => save(+el.dataset.gcat, { category: el.value }));
+  tab.querySelectorAll('[data-gcap]').forEach((el) => el.onchange = () => save(+el.dataset.gcap, { caption: el.value.trim() }));
+  tab.querySelectorAll('[data-gpub]').forEach((b) => b.onclick = async () => { const p = photos.find((x) => x.id === +b.dataset.gpub); await save(p.id, { published: !p.published }); renderGallery(); });
+  tab.querySelectorAll('[data-gdel]').forEach((b) => b.onclick = async () => {
+    if (!confirm('Delete this photo from the website?')) return;
+    const p = photos.find((x) => x.id === +b.dataset.gdel);
+    const rm = await sb.storage.from('gallery').remove([p.path]);
+    if (rm.error) return alert(friendlyError(rm.error));
+    const { error } = await sb.from('gallery_photos').delete().eq('id', p.id);
+    if (error) return alert(friendlyError(error)); toast('Deleted'); renderGallery();
   });
 }
 
@@ -574,7 +719,7 @@ async function openNewOrder(prefill = {}) {
   const index = [];
   for (const p of cat.products) for (const v of p.variants) {
     const label = v.options.length && v.title !== p.title ? `${p.title} – ${v.title}` : p.title;
-    index.push({ variantId: v.id, label, price: v.price, tiers: v.tiers || [], available: v.available, hay: (label + ' ' + (v.sku || '')).toLowerCase() });
+    index.push({ variantId: v.id, label, price: salePrice(v), regular: v.price, promo: v.promo || null, tiers: v.tiers || [], available: v.available, hay: (label + ' ' + (v.sku || '')).toLowerCase() });
   }
   const lines = []; // { variantId?, description, price, qty, note, base, tiers, manual, isDelivery }
   const bg = document.createElement('div');
@@ -603,7 +748,8 @@ async function openNewOrder(prefill = {}) {
         </div>
         <div style="display:grid;grid-template-columns:1fr 2fr;gap:12px;margin-top:10px;align-items:end">
           <div><label for="no-date">Delivery date <span class="muted">(optional)</span></label><input id="no-date" type="date"></div>
-          <div><button type="button" class="btn ghost" id="no-delcalc" style="padding:10px 14px;font-size:13px">Calculate delivery fee</button> <span id="no-delmsg" class="muted" style="font-size:13px"></span></div>
+          <div><label for="no-truck">Truck</label><select id="no-truck" style="max-width:220px"><option value="standard">Standard delivery</option><option value="crane">Crane truck (big load)</option><option value="factory">Factory direct</option></select>
+            <button type="button" class="btn ghost" id="no-delcalc" style="padding:10px 14px;font-size:13px">Calculate delivery fee</button> <span id="no-delmsg" class="muted" style="font-size:13px"></span></div>
         </div></div>
       <div class="full"><label for="no-notes">Notes for the warehouse <span class="muted">(optional)</span></label><input id="no-notes" maxlength="450"></div>
       <div class="full"><label>Payment</label>
@@ -664,21 +810,26 @@ async function openNewOrder(prefill = {}) {
     msg.textContent = 'Calculating…';
     try {
       const res = await fetch('/api/delivery-quote', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ postcode: pc, items: lines.filter((l) => l.variantId).map((l) => ({ variantId: l.variantId, qty: l.qty })) }) });
+        body: JSON.stringify({ postcode: pc, truck: $('#no-truck').value, items: lines.filter((l) => l.variantId).map((l) => ({ variantId: l.variantId, qty: l.qty })) }) });
       const q = await res.json();
       if (!res.ok) throw new Error(q.error || 'Could not calculate delivery');
       $('#no-suburbs').innerHTML = q.suburbs.map((x) => `<option value="${esc(x)}">`).join('');
       if (!$('#no-suburb').value && q.suburbs.length === 1) $('#no-suburb').value = q.suburbs[0];
-      const label = `Delivery – ${$('#no-suburb').value.trim() || q.suburbs[0]} ${pc}`;
+      const how = { crane: ' (crane truck)', factory: ' (factory direct)' }[q.truck] || '';
+      const label = `Delivery${how} – ${$('#no-suburb').value.trim() || q.suburbs[0]} ${pc}`;
       const existing = lines.find((l) => l.isDelivery);
-      if (existing) Object.assign(existing, { description: label, price: q.fee, qty: 1 });
-      else lines.push({ isDelivery: true, description: label, price: q.fee, qty: 1, note: '' });
+      const price = q.fee == null ? '' : q.fee;
+      if (existing) Object.assign(existing, { description: label, price, qty: 1, manual: false });
+      else lines.push({ isDelivery: true, description: label, price, qty: 1, note: '' });
       drawLines();
-      msg.innerHTML = `${money(q.fee)} inc GST — ${esc(q.message)}${q.payOnline ? '' : ' <strong class="error">Estimate only (over 30 km): check the road distance and adjust if needed.</strong>'}`;
+      const roads = q.toll && q.tollRoads.length ? ` (via ${q.tollRoads.map(esc).join(', ')})` : '';
+      msg.innerHTML = q.fee == null ? `<strong class="error">${esc(q.message)} Enter the delivery price.</strong>`
+        : `${money(q.fee)} inc GST — ${esc(q.message)}${roads}. ${q.km} km${q.kmSource === 'road' ? ' by road' : ' (estimated)'}.${q.payOnline ? '' : ' <strong class="error">Estimate only (over 30 km): check and adjust if needed.</strong>'}`;
     } catch (err) { msg.textContent = err.message; }
   };
   $('#no-delcalc').onclick = calcDelivery;
   $('#no-postcode').onchange = () => { if (/^\d{4}$/.test($('#no-postcode').value.trim())) calcDelivery(); };
+  $('#no-truck').onchange = () => { if (/^\d{4}$/.test($('#no-postcode').value.trim())) calcDelivery(); };
   $('#no-method').onchange = () => { if ($('#no-method').value) bg.querySelector('[name=no-pay][value=paid]').checked = true; };
 
   const drawLines = () => {
@@ -698,7 +849,7 @@ async function openNewOrder(prefill = {}) {
     bg.querySelectorAll('[data-price]').forEach((el) => el.oninput = () => { const l = lines[+el.dataset.price]; l.price = el.value; l.manual = true; updateTotals(); });
     bg.querySelectorAll('[data-qty]').forEach((el) => el.oninput = () => {
       const i = +el.dataset.qty, l = lines[i]; l.qty = Math.max(1, parseInt(el.value) || 1);
-      if (l.variantId && !l.manual && (l.tiers || []).length) { l.price = unitPrice({ price: l.base, tiers: l.tiers }, l.qty); const pe = bg.querySelector(`[data-price="${i}"]`); if (pe) pe.value = l.price; }
+      if (l.variantId && !l.manual && ((l.tiers || []).length || l.promo)) { l.price = unitPrice({ price: l.base, tiers: l.tiers }, l.qty, l.promo); const pe = bg.querySelector(`[data-price="${i}"]`); if (pe) pe.value = l.price; }
       updateTotals();
     });
     bg.querySelectorAll('[data-rm]').forEach((el) => el.onclick = () => { lines.splice(+el.dataset.rm, 1); drawLines(); });
@@ -714,12 +865,12 @@ async function openNewOrder(prefill = {}) {
     const hits = index.filter((x) => words.every((w) => x.hay.includes(w))).slice(0, 25);
     box.hidden = false;
     box.innerHTML = hits.map((h, i) => `<a href="#" data-hit="${i}" style="display:flex;justify-content:space-between;gap:12px;padding:8px 10px;border-top:1px solid var(--line);text-decoration:none;color:var(--text)">
-      <span>${esc(h.label)}${h.available ? '' : ' <span class="stock out">(sold out online)</span>'}</span><strong>${h.price > 0 ? money(h.price) : 'POA'}</strong></a>`).join('') || '<p class="muted" style="padding:8px 10px;margin:0">No matches.</p>';
+      <span>${esc(h.label)}${h.available ? '' : ' <span class="stock out">(sold out online)</span>'}</span><strong>${h.price > 0 ? money(h.price) : 'POA'}${h.promo ? ` <span class="sale-tag">${h.promo.percent}% off</span>` : ''}</strong></a>`).join('') || '<p class="muted" style="padding:8px 10px;margin:0">No matches.</p>';
     box.querySelectorAll('[data-hit]').forEach((a) => a.onclick = (e) => {
       e.preventDefault(); const h = hits[+a.dataset.hit];
       const existing = lines.find((l) => l.variantId === h.variantId);
-      if (existing) { existing.qty++; if (!existing.manual && existing.tiers.length) existing.price = unitPrice({ price: existing.base, tiers: existing.tiers }, existing.qty); }
-      else lines.push({ variantId: h.variantId, description: h.label, price: h.price, base: h.price, tiers: h.tiers, qty: 1, note: '' });
+      if (existing) { existing.qty++; if (!existing.manual && (existing.tiers.length || existing.promo)) existing.price = unitPrice({ price: existing.base, tiers: existing.tiers }, existing.qty, existing.promo); }
+      else lines.push({ variantId: h.variantId, description: h.label, price: h.price, base: h.regular, promo: h.promo, tiers: h.tiers, qty: 1, note: '' });
       drawLines(); $('#no-search').select();
     });
   };

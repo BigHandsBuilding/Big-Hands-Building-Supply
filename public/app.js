@@ -5,6 +5,7 @@ const SITE = {
   email: 'info@bighandsbuildingsupplies.com.au',
   address: '60-68 Hampstead Road, Auburn, NSW 2144',
   addressNote: 'Opposite the Harvey Norman flagship store',
+  hours: [['Monday – Friday', '7:00am – 4:30pm'], ['Saturday', '7:30am – 1:30pm'], ['Sunday', 'Closed'], ['Public holidays', 'Closed']],
   notice: 'We will be closed from 25 December 2026 and will reopen on 11 January 2027.', // set to '' to hide
 };
 
@@ -19,7 +20,11 @@ async function getCatalog() {
     _catalog = await fetch('/api/catalog').then((r) => r.json());
     _catalog.byHandle = Object.fromEntries(_catalog.products.map((p) => [p.handle, p]));
     _catalog.variants = {};
-    for (const p of _catalog.products) for (const v of p.variants) _catalog.variants[v.id] = { product: p, variant: v };
+    for (const p of _catalog.products) {
+      const promo = promoFor(p, _catalog.promotions);
+      if (promo) p.promo = promo;
+      for (const v of p.variants) { if (promo) v.promo = promo; _catalog.variants[v.id] = { product: p, variant: v }; }
+    }
   }
   return _catalog;
 }
@@ -34,21 +39,36 @@ function categoryTitle(cat, handle) {
 function priceInfo(p) {
   const priced = p.variants.filter((v) => v.price > 0);
   if (!priced.length) return { onRequest: true };
-  const prices = priced.map((v) => v.price);
+  const prices = priced.map((v) => salePrice(v));
   const min = Math.min(...prices), max = Math.max(...prices);
-  return { min, max, from: min !== max };
+  const was = p.promo ? Math.min(...priced.map((v) => v.price)) : null;
+  return { min, max, from: min !== max, was };
 }
 const inStock = (p) => p.variants.some((v) => v.available);
-// Unit price for a quantity (quantity tiers, e.g. silicone by the box). Mirrors the server.
-function unitPrice(variant, qty) {
+// Unit price for a quantity: bulk tiers (e.g. silicone by the box) and promotions. Mirrors lib/catalog.js.
+// Promotions and bulk tiers don't stack: the lower price wins.
+function unitPrice(variant, qty, promo = variant.promo) {
   let price = variant.price;
   for (const t of variant.tiers || []) if (qty >= t.minQty) price = t.price;
+  if (promo && promo.percent > 0) price = Math.min(price, Math.round(variant.price * (100 - promo.percent)) / 100);
   return price;
 }
+// Best running promotion for a product (mirrors lib/promotions.js).
+function promoFor(product, promos) {
+  let best = null;
+  for (const p of promos || []) {
+    const hit = p.scope === 'all' || (p.scope === 'products' && p.handles.includes(product.handle)) ||
+      (p.scope === 'categories' && p.categories.some((c) => product.categories.includes(c)));
+    if (hit && (!best || p.percent > best.percent)) best = p;
+  }
+  return best && { name: best.name, percent: best.percent, ends: best.ends_on };
+}
+const salePrice = (v) => unitPrice(v, 1);
 function priceHtml(p) {
   const i = priceInfo(p);
   if (i.onRequest) return '<span class="price" style="font-size:16px">Price on request</span>';
-  return `<span class="price">${i.from ? '<small>From </small>' : ''}${money(i.min)}</span>`;
+  return `<span class="price">${i.from ? '<small>From </small>' : ''}${money(i.min)}</span>` +
+    (p.promo ? ` <s class="muted">${money(i.was)}</s> <span class="sale-tag">${p.promo.percent}% off</span>` : '');
 }
 function productCard(p) {
   const url = `/product?handle=${encodeURIComponent(p.handle)}`;
@@ -118,6 +138,7 @@ async function renderChrome() {
         <a href="/">Home</a>
         <div class="dd" tabindex="0"><span>Our Products ▾</span><div class="dd-menu" id="nav-cats"><a href="/shop">All Products</a></div></div>
         <a href="/installation-guides">Installation Guides</a>
+        <a href="/projects">Projects</a>
         <a href="/about">About Us</a>
         <a href="/contact">Contact Us</a>
         <a href="/contact#quote">Get a Quote</a>
@@ -127,9 +148,9 @@ async function renderChrome() {
     <footer class="site"><div class="wrap">
       <div class="cols">
         <div><img src="/img/logo.png" alt="" style="height:70px;background:#fff;border-radius:4px;padding:4px"><p>${esc(SITE.addressNote.replace('Opposite', 'We are conveniently located in Auburn, just opposite'))}.</p></div>
-        <div><h4>Quick Links</h4><a href="/">Home</a><a href="/about">About Us</a><a href="/shop">Shop</a><a href="/installation-guides">Installation Guides</a><a href="/contact">Contact Us</a><a href="/contact#quote">Get a Quote</a><a href="/post-job">Find an installer</a><a href="/tradie">Tradie login</a><a href="/connection-terms">Installer connection terms</a><a href="/policies">Delivery &amp; returns</a></div>
+        <div><h4>Quick Links</h4><a href="/">Home</a><a href="/about">About Us</a><a href="/shop">Shop</a><a href="/installation-guides">Installation Guides</a><a href="/projects">Projects</a><a href="/contact">Contact Us</a><a href="/contact#quote">Get a Quote</a><a href="/post-job">Find an installer</a><a href="/tradie">Tradie login</a><a href="/connection-terms">Installer connection terms</a><a href="/policies">Delivery &amp; returns</a></div>
         <div><h4>Products</h4><div id="foot-cats"></div></div>
-        <div><h4>Contact Info</h4><p>📍 ${esc(SITE.address)}</p><a href="mailto:${SITE.email}">✉ ${SITE.email}</a><a href="tel:${SITE.phone.replace(/\s/g, '')}">📞 ${SITE.phone}</a></div>
+        <div><h4>Contact Info</h4><p>📍 ${esc(SITE.address)}</p><a href="mailto:${SITE.email}">✉ ${SITE.email}</a><a href="tel:${SITE.phone.replace(/\s/g, '')}">📞 ${SITE.phone}</a><p style="margin-top:10px">🕒 ${SITE.hours.map(([d, h]) => `${d}: ${h}`).join('<br>')}</p></div>
       </div>
       <div class="copy"><span>© ${new Date().getFullYear()} Big Hands Building Supply Australia Pty Ltd · ABN 36 617 480 396. All prices in AUD and include GST.</span><span>Secure payments by Stripe</span></div>
     </div></footer>`;
@@ -142,3 +163,6 @@ async function renderChrome() {
   document.getElementById('foot-cats').innerHTML = cat.categories.map((c) => `<a href="/shop?cat=${c.handle}">${esc(c.title)}</a>`).join('');
 }
 document.addEventListener('DOMContentLoaded', renderChrome);
+
+// Opening hours as a small table (contact page, policies).
+const hoursHtml = () => `<table class="hours">${SITE.hours.map(([d, h]) => `<tr><td>${d}</td><td>${h}</td></tr>`).join('')}</table>`;
