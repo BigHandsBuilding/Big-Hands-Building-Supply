@@ -26,8 +26,8 @@ async function start() {
   if (!me || me.role !== 'admin') { root.innerHTML = '<p>This page is for Big Hands office staff only. <a href="/account">Go to my account</a></p>'; return; }
   const { data } = await sb.from('settings').select('key, value');
   settings = Object.fromEntries((data || []).map((r) => [r.key, r.value]));
-  root.innerHTML = `<div class="tabs"><button data-tab="orders" class="active">Orders</button><button data-tab="enquiries">Enquiries</button><button data-tab="deliveries">Deliveries</button><button data-tab="pay">Driver pay</button><button data-tab="customers">Customers</button><button data-tab="jobs">Installer jobs</button><button data-tab="tradies">Tradies</button><button data-tab="promotions">Promotions</button><button data-tab="gallery">Gallery</button><button data-tab="staff">Staff</button><button data-tab="settings">Settings</button></div><div id="tab"></div>`;
-  const tabs = { orders: renderOrders, enquiries: renderEnquiries, deliveries: renderDeliveries, pay: renderDriverPay, customers: renderCustomers, jobs: renderJobs, tradies: renderTradies, promotions: renderPromotions, gallery: renderGallery, staff: renderStaff, settings: renderSettings };
+  root.innerHTML = `<div class="tabs"><button data-tab="orders" class="active">Orders</button><button data-tab="enquiries">Enquiries</button><button data-tab="deliveries">Deliveries</button><button data-tab="customers">Customers</button><button data-tab="jobs">Installer jobs</button><button data-tab="tradies">Tradies</button><button data-tab="promotions">Promotions</button><button data-tab="gallery">Gallery</button><button data-tab="staff">Staff</button><button data-tab="settings">Settings</button></div><div id="tab"></div>`;
+  const tabs = { orders: renderOrders, enquiries: renderEnquiries, deliveries: renderDeliveries, customers: renderCustomers, jobs: renderJobs, tradies: renderTradies, promotions: renderPromotions, gallery: renderGallery, staff: renderStaff, settings: renderSettings };
   root.querySelectorAll('[data-tab]').forEach((b) => b.onclick = () => {
     root.querySelectorAll('[data-tab]').forEach((x) => x.classList.toggle('active', x === b));
     currentTab = b.dataset.tab; tabs[b.dataset.tab]();
@@ -602,6 +602,11 @@ async function renderStaff() {
     const { error } = isUser(email) ? await sb.rpc('remove_username_login', { p_username: uname(email) }) : await sb.from('staff_roles').delete().eq('email', email);
     if (error) alert(friendlyError(error)); renderStaff();
   });
+  const det = document.createElement('details');
+  det.style.cssText = 'margin-top:28px;border:1px solid var(--line);border-radius:8px;padding:10px 14px;background:#fff';
+  det.innerHTML = '<summary style="cursor:pointer;font-size:17px"><strong>Driver hours &amp; pay</strong> <span class="muted" style="font-size:14px">— shifts, delivery trips, warehouse hours and the weekly CSV for payroll</span></summary><div style="margin-top:12px"></div>';
+  det.ontoggle = () => { if (det.open) renderDriverPay(det.querySelector('div')); };
+  tab.appendChild(det);
 }
 
 /* ================= Deliveries booked in the Outlook calendar ================= */
@@ -811,8 +816,9 @@ function sydStamp(day, text) {
     if (sydDayOf(t.toISOString()) === day && sydTimeOf(t.toISOString()).replace(/(am|pm)/, '') === `${h % 12 || 12}:${String(mi).padStart(2, '0')}`) return t.toISOString(); }
   return null;
 }
-async function renderDriverPay() {
-  const tab = document.getElementById('tab'), seq = ++tabSeq;
+// Shown inside the Staff tab (folded away until opened). Until MYOB payroll is linked, use the CSV to enter hours in MYOB.
+async function renderDriverPay(host) {
+  const tab = host, seq = tabSeq;
   tab.innerHTML = 'Loading…';
   payWeek = payWeek || mondayOf(sydToday());
   const end = addDays(payWeek, 7), fromIso = new Date(payWeek + 'T00:00:00+11:00').getTime() - 864e5, toIso = new Date(end + 'T00:00:00+10:00').getTime() + 864e5;
@@ -895,10 +901,10 @@ async function renderDriverPay() {
     e.preventDefault(); const f = e.target, num = (n) => f.elements[n].value === '' ? null : Number(f.elements[n].value);
     const { error } = await sb.from('driver_pay_rates').update({ hourly_rate: num('hourly_rate'), delivery_fee: num('delivery_fee'), failed_delivery_fee: num('failed_delivery_fee') || 0,
       unpaid_break_minutes: num('unpaid_break_minutes') || 0, break_after_hours: num('break_after_hours') ?? 5, updated_at: new Date().toISOString(), updated_by: (await Auth.profile()).email }).eq('id', 1);
-    if (error) return alert(friendlyError(error)); toast('Rates saved'); renderDriverPay();
+    if (error) return alert(friendlyError(error)); toast('Rates saved'); renderDriverPay(host);
   };
-  tab.querySelectorAll('[data-wk]').forEach((b) => b.onclick = () => { payWeek = addDays(payWeek, +b.dataset.wk); renderDriverPay(); });
-  const sel = $('#pay-driver'); if (sel) sel.onchange = () => { payDriver = sel.value; renderDriverPay(); };
+  tab.querySelectorAll('[data-wk]').forEach((b) => b.onclick = () => { payWeek = addDays(payWeek, +b.dataset.wk); renderDriverPay(host); });
+  const sel = $('#pay-driver'); if (sel) sel.onchange = () => { payDriver = sel.value; renderDriverPay(host); };
   const who = async () => (await Auth.profile()).email;
   tab.querySelectorAll('[data-shift]').forEach((a) => a.onclick = async (e) => {
     e.preventDefault(); const x = myShifts.find((y) => y.id === +a.dataset.shift);
@@ -908,7 +914,7 @@ async function renderDriverPay() {
     const a1 = sydStamp(x.work_date, st), b1 = en.trim() ? sydStamp(x.work_date, en) : null;
     if (!a1 || (en.trim() && !b1)) return alert('Please type times like 6:55am or 16:30.');
     const { error } = await sb.from('driver_shifts').update({ started_at: a1, ended_at: b1, break_minutes: Math.max(0, Math.min(600, parseInt(br, 10) || 0)), edited_by: await who() }).eq('id', x.id);
-    if (error) return alert(friendlyError(error)); toast('Shift updated'); renderDriverPay();
+    if (error) return alert(friendlyError(error)); toast('Shift updated'); renderDriverPay(host);
   });
   tab.querySelectorAll('[data-add-shift]').forEach((a) => a.onclick = async (e) => {
     e.preventDefault(); if (!payDriver) return;
@@ -916,7 +922,7 @@ async function renderDriverPay() {
     const st = prompt('Clock-on time (e.g. 7:00am):'); if (!st) return; const en = prompt('Clock-off time (e.g. 4:30pm):'); if (!en) return;
     const a1 = sydStamp(day, st), b1 = sydStamp(day, en); if (!a1 || !b1 || b1 <= a1) return alert('Please type times like 7:00am and 4:30pm (finish after start).');
     const { error } = await sb.from('driver_shifts').insert({ driver_id: payDriver, work_date: day, started_at: a1, ended_at: b1, edited_by: await who() });
-    if (error) return alert(friendlyError(error)); toast('Shift added'); renderDriverPay();
+    if (error) return alert(friendlyError(error)); toast('Shift added'); renderDriverPay(host);
   });
   tab.querySelectorAll('[data-trip]').forEach((a) => a.onclick = async (e) => {
     e.preventDefault(); const t = myTrips.find((y) => y.order_id === a.dataset.trip), day = sydDayOf(t.trip_started_at);
@@ -925,7 +931,7 @@ async function renderDriverPay() {
     const a1 = sydStamp(day, st), b1 = en.trim() ? sydStamp(day, en) : null;
     if (!a1 || (en.trim() && (!b1 || b1 <= a1))) return alert('Please type times like 9:15am (back after leaving).');
     const { error } = await sb.from('order_status').update({ trip_started_at: a1, trip_returned_at: b1, updated_at: new Date().toISOString() }).eq('order_id', t.order_id);
-    if (error) return alert(friendlyError(error)); toast('Trip times updated'); renderDriverPay();
+    if (error) return alert(friendlyError(error)); toast('Trip times updated'); renderDriverPay(host);
   });
   const csv = $('#pay-csv'); if (csv) csv.onclick = () => {
     const lines = [['Date', 'Shift', 'Shift hours', 'Unpaid break (min)', 'Delivery hours', 'Warehouse hours', 'Deliveries', 'Failed deliveries', 'Warehouse pay', 'Delivery pay', 'Total', 'Check'], ...csvRows];
