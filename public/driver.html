@@ -38,17 +38,17 @@
   @media print{ header.site,footer.site,.run-top,.acts,.done-bar,.no-print{display:none!important} .stop{break-inside:avoid;opacity:1!important} }
 </style>
 </head><body>
-<div class="page-head no-print"><div class="wrap"><h1 style="margin:0">Delivery run</h1><p class="muted" style="margin:0" id="sub"></p></div></div>
+<div class="page-head no-print"><div class="wrap"><h1 style="margin:0">Big Hands Deliveries</h1><p class="muted" style="margin:0" id="sub"></p></div></div>
 <section><div class="wrap" id="root" style="max-width:760px">Loading…</div></section>
 <script>
 const root = document.getElementById('root');
 const syd = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Australia/Sydney' }).format(new Date());
-let date = qs('date') || syd(), data = null;
-const tickKey = (id) => 'bh_loaded_' + id;
-const ticks = (id) => { try { return JSON.parse(localStorage.getItem(tickKey(id))) || []; } catch { return []; } };
-const setTicks = (id, t) => { try { localStorage.setItem(tickKey(id), JSON.stringify(t)); } catch {} };
+let date = qs('date') || syd(), data = null, packData = null, view = location.hash === '#pack' ? 'pack' : 'run', packing = null;
 const splitNote = (d) => { const i = String(d).indexOf(' — NOTE: '); return i < 0 ? [String(d), ''] : [String(d).slice(0, i), String(d).slice(i + 9)]; };
 const mapsTo = (addr) => 'https://www.google.com/maps/dir/?api=1&travelmode=driving&destination=' + encodeURIComponent(addr);
+const readJSON = (k, dflt) => { try { return JSON.parse(localStorage.getItem(k)) ?? dflt; } catch { return dflt; } };
+const writeJSON = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
+const fmtDay = (d) => new Date(d + 'T00:00').toLocaleDateString('en-AU', { weekday: 'short', day: 'numeric', month: 'short' });
 // Whole run in Google Maps (it takes up to 9 stops in between, so long runs are split into legs).
 function routeLinks(stops, warehouse) {
   const addrs = stops.filter((s) => !s.delivered && s.address).map((s) => s.address), links = [];
@@ -63,107 +63,203 @@ function routeLinks(stops, warehouse) {
 
 async function start() {
   const s = await Auth.session();
-  if (!s) return renderLogin(root, { title: 'Driver login', intro: 'Log in to see today’s deliveries.', onDone: start });
+  if (!s) return renderLogin(root, { title: 'Driver login', intro: 'Log in with your username (or email) and password.', onDone: start });
   load();
 }
-// Saved on the phone so the run still shows without signal, and Delivered taps made offline are sent later.
-const runKey = (d) => 'bh_run_' + d;
-const readJSON = (k, dflt) => { try { return JSON.parse(localStorage.getItem(k)) ?? dflt; } catch { return dflt; } };
-const writeJSON = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
+
+/* ---------- Loading, with a saved copy for no-signal ---------- */
 let offlineSince = null;
+async function api(path) {
+  const s = await Auth.session();
+  const r = await fetch(path, { headers: { Authorization: 'Bearer ' + s.access_token } });
+  const d = await r.json(); if (!r.ok) throw Object.assign(new Error(d.error || 'Could not load'), { server: true });
+  return d;
+}
 async function load(quiet) {
-  if (!quiet && !data) root.innerHTML = 'Loading deliveries…';
+  if (!quiet && !(view === 'run' ? data : packData)) root.innerHTML = 'Loading…';
   await flushQueue();
+  const key = view === 'run' ? 'bh_run_' + date : 'bh_pack';
   try {
-    const s = await Auth.session();
-    const r = await fetch('/api/driver/run?date=' + date, { headers: { Authorization: 'Bearer ' + s.access_token } });
-    const d = await r.json(); if (!r.ok) throw Object.assign(new Error(d.error || 'Could not load deliveries'), { server: true });
-    data = d; offlineSince = null; writeJSON(runKey(date), { at: Date.now(), data: d }); applyQueue(); draw();
+    const d = await api(view === 'run' ? '/api/driver/run?date=' + date : '/api/driver/pack');
+    if (view === 'run') data = d; else packData = d;
+    offlineSince = null; writeJSON(key, { at: Date.now(), data: d });
   } catch (e) {
-    const saved = readJSON(runKey(date), null);
-    if (!e.server && saved) { data = saved.data; offlineSince = saved.at; applyQueue(); draw(); return; }
-    root.innerHTML = `<p class="error">${esc(e.server ? e.message : 'No signal, and this day hasn’t been loaded on this phone yet.')}</p><p><button class="btn" onclick="load()">Try again</button> <button class="btn ghost" onclick="Auth.signOut()">Log out</button></p>`;
+    const saved = readJSON(key, null);
+    if (e.server || !saved) {
+      root.innerHTML = `${tabsHtml()}<p class="error">${esc(e.server ? e.message : 'No signal, and this hasn’t been loaded on this phone yet.')}</p><p><button class="btn" id="retry">Try again</button> <button class="btn ghost" onclick="Auth.signOut()">Log out</button></p>`;
+      bindTabs(); root.querySelector('#retry').onclick = () => load(); return;
+    }
+    if (view === 'run') data = saved.data; else packData = saved.data;
+    offlineSince = saved.at;
+  }
+  applyQueue(); draw();
+}
+
+/* ---------- Updates that wait for signal (Delivered taps and packing ticks) ---------- */
+const queue = () => readJSON('bh_driver_queue', []);
+function enqueue(item) { writeJSON('bh_driver_queue', [...queue().filter((q) => !(q.kind === item.kind && q.id === item.id)), { ...item, at: Date.now() }]); }
+function applyQueue() {
+  for (const q of queue()) {
+    for (const list of [data && data.stops, packData && packData.orders]) {
+      const o = list && list.find((x) => x.id === q.id); if (!o) continue;
+      if ((q.kind || 'deliver') === 'deliver') { o.delivered = q.delivered; if (q.note) o.driverNote = q.note; o.pending = true; }
+      else { o.packedItems = q.items; o.packed = q.done; if (q.note) o.packingNote = q.note; o.pending = true; }
+    }
   }
 }
-// Delivered / not delivered taps waiting to be sent (no signal at the time).
-const queue = () => readJSON('bh_driver_queue', []);
-function applyQueue() {
-  for (const q of queue()) { const st = data && data.stops.find((x) => x.id === q.id); if (st) { st.delivered = q.delivered; if (q.note) st.driverNote = q.note; st.pending = true; } }
-}
+const isNetErr = (error) => error && /fetch|network|Failed/i.test(error.message || '');
+const send = (q) => (q.kind || 'deliver') === 'deliver'
+  ? sb.rpc('driver_set_status', { p_order_id: q.id, p_delivered: q.delivered, p_note: q.note || null })
+  : sb.rpc('pack_order', { p_order_id: q.id, p_items: q.items, p_done: q.done, p_note: q.note || null });
 let flushing = false;
 async function flushQueue() {
   const q = queue(); if (!q.length || !navigator.onLine || flushing) return;
-  flushing = true;
-  const left = [];
-  for (const item of q) {
-    const { error } = await sb.rpc('driver_set_status', { p_order_id: item.id, p_delivered: item.delivered, p_note: item.note || null });
-    if (error && /fetch|network|Failed/i.test(error.message || '')) left.push(item);
-  }
-  writeJSON('bh_driver_queue', left);
-  flushing = false;
+  flushing = true; const left = [];
+  for (const item of q) { const { error } = await send(item); if (isNetErr(error)) left.push(item); }
+  writeJSON('bh_driver_queue', left); flushing = false;
   if (q.length && !left.length) toast('Sent your saved updates to the office');
 }
 window.addEventListener('online', () => load(true));
+// Send one update now, or keep it on the phone if there's no signal.
+async function update(item, okMsg, reload = true) {
+  if (!navigator.onLine) { enqueue(item); applyQueue(); draw(); return toast('No signal — saved on the phone, it will send automatically'); }
+  const { error } = await send(item);
+  if (isNetErr(error)) { enqueue(item); applyQueue(); draw(); return toast('No signal — saved on the phone, it will send automatically'); }
+  if (error) return alert(friendlyError(error));
+  if (okMsg) toast(okMsg);
+  if (reload) load(true);
+}
+
+/* ---------- Screens ---------- */
+function tabsHtml() {
+  return `<div class="tabs no-print" style="margin-bottom:12px"><button data-view="run" class="${view === 'run' ? 'active' : ''}">🚚 Delivery run</button><button data-view="pack" class="${view === 'pack' ? 'active' : ''}">📦 Pack orders</button></div>`;
+}
+function bindTabs() {
+  root.querySelectorAll('[data-view]').forEach((b) => b.onclick = () => { view = b.dataset.view; packing = null; history.replaceState(null, '', '/driver' + (view === 'pack' ? '#pack' : '')); load(); });
+}
+function banners() {
+  return `${installHelp()}${offlineSince ? `<div class="offline">📴 No signal — showing what was loaded at ${new Date(offlineSince).toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit' })}. Anything you tick or mark is saved and sent when you’re back online.</div>` : ''}
+    ${queue().length ? `<div class="offline">⏳ ${queue().length} update${queue().length === 1 ? '' : 's'} waiting to send to the office.</div>` : ''}`;
+}
 function draw() {
+  if (view === 'pack') return packing ? drawPacking() : drawPackList();
+  drawRun();
+}
+const progress = (o) => { const n = o.items.length, d = new Set(o.packedItems).size; return { n, d: Math.min(d, n) }; };
+const progressHtml = (o) => { const { n, d } = progress(o);
+  return o.packed ? `<span class="paid">📦 Packed${o.packedBy ? ' by ' + esc(o.packedBy) : ''}</span>` : d ? `<span style="color:#b26a00;font-weight:600">📦 Packing ${d}/${n}</span>` : '<span class="muted">Not packed yet</span>'; };
+
+function drawRun() {
   const { stops, warehouse, unscheduled } = data, left = stops.filter((s) => !s.delivered);
-  const d = new Date(date + 'T00:00');
-  document.getElementById('sub').textContent = `${d.toLocaleDateString('en-AU', { weekday: 'long', day: 'numeric', month: 'long' })} · ${stops.length} deliver${stops.length === 1 ? 'y' : 'ies'}${stops.length ? ` · ${left.length} to go` : ''}`;
+  document.getElementById('sub').textContent = `${new Date(date + 'T00:00').toLocaleDateString('en-AU', { weekday: 'long', day: 'numeric', month: 'long' })} · ${stops.length} deliver${stops.length === 1 ? 'y' : 'ies'}${stops.length ? ` · ${left.length} to go` : ''}`;
   const collectTotal = left.reduce((n, s) => n + (s.collect || 0), 0);
   const links = routeLinks(stops, warehouse);
-  root.innerHTML = `${installHelp()}${offlineSince ? `<div class="offline">📴 No signal — showing the run as it was at ${new Date(offlineSince).toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit' })}. Deliveries you mark are saved and sent when you’re back online.</div>` : ''}
-    ${queue().length ? `<div class="offline">⏳ ${queue().length} update${queue().length === 1 ? '' : 's'} waiting to send to the office.</div>` : ''}<div class="run-top">
+  root.innerHTML = `${banners()}${tabsHtml()}<div class="run-top">
       <button class="btn ghost" data-day="-1">‹ Prev</button><input type="date" id="day" value="${date}"><button class="btn ghost" data-day="1">Next ›</button>
       <button class="btn ghost" id="today">Today</button><button class="btn ghost" onclick="window.print()">🖨 Print run sheet</button></div>
     ${links.length ? `<p class="no-print">${links.map((l, i) => `<a class="btn" href="${esc(l)}" target="_blank" rel="noopener">🗺 Open ${links.length > 1 ? 'leg ' + (i + 1) + ' of the ' : ''}route in Google Maps</a>`).join(' ')}</p>` : ''}
     ${collectTotal > 0 ? `<div class="collect">💵 Collect ${money(collectTotal)} in total today (see each stop)</div>` : ''}
     ${unscheduled ? `<p class="muted no-print">${unscheduled} delivery order${unscheduled === 1 ? ' has' : 's have'} no delivery date yet — the office sets dates on the order desk.</p>` : ''}
     ${stops.map((s, i) => stopHtml(s, i)).join('') || '<p>No deliveries booked for this day.</p>'}
-    <p class="muted no-print" style="margin-top:24px">Stops are in driving order from the warehouse. Loaded ticks are saved on this phone. <a href="#" onclick="Auth.signOut();return false">Log out</a></p>`;
-  const inst = root.querySelector('#install-btn'); if (inst) inst.onclick = async () => { installEvt.prompt(); await installEvt.userChoice; installEvt = null; draw(); };
-  const hide = root.querySelector('#install-hide'); if (hide) hide.onclick = (e) => { e.preventDefault(); writeJSON('bh_install_hidden', 1); draw(); };
+    <p class="muted no-print" style="margin-top:24px">Stops are in driving order from the warehouse. Ticks are shared with the office. <a href="#" onclick="Auth.signOut();return false">Log out</a></p>`;
+  bindCommon();
   root.querySelectorAll('[data-day]').forEach((b) => b.onclick = () => { const x = new Date(date + 'T12:00'); x.setDate(x.getDate() + +b.dataset.day); go(x.toISOString().slice(0, 10)); });
   root.querySelector('#day').onchange = (e) => go(e.target.value);
   root.querySelector('#today').onclick = () => go(syd());
-  root.querySelectorAll('[data-tick]').forEach((c) => c.onchange = () => {
-    const [id, n] = c.dataset.tick.split('|'), t = new Set(ticks(id)); c.checked ? t.add(+n) : t.delete(+n); setTicks(id, [...t]);
-  });
-  root.querySelectorAll('[data-done]').forEach((b) => b.onclick = () => mark(b.dataset.done, true));
-  root.querySelectorAll('[data-undo]').forEach((b) => b.onclick = () => mark(b.dataset.undo, false));
+  root.querySelectorAll('[data-done]').forEach((b) => b.onclick = () => update({ kind: 'deliver', id: b.dataset.done, delivered: true }, 'Marked delivered — the office can see it'));
+  root.querySelectorAll('[data-undo]').forEach((b) => b.onclick = () => update({ kind: 'deliver', id: b.dataset.undo, delivered: false }, 'Undone'));
   root.querySelectorAll('[data-fail]').forEach((b) => b.onclick = () => {
     const note = prompt('What happened? (e.g. nobody home, access blocked) — the office will see this'); if (note === null) return;
-    mark(b.dataset.fail, false, note || 'Could not deliver');
+    update({ kind: 'deliver', id: b.dataset.fail, delivered: false, note: note || 'Could not deliver' }, 'Saved — the office can see your note');
   });
 }
+function itemsHtml(o) {
+  const t = new Set(o.packedItems);
+  return `<ul class="items">${o.items.map((it, n) => { const [d, note] = splitNote(it.description);
+    return `<li><label style="display:flex;gap:10px;align-items:flex-start;width:100%;cursor:pointer"><input type="checkbox" data-tick="${esc(o.id)}|${n}" ${t.has(n) ? 'checked' : ''} aria-label="Packed"><span class="q">${it.quantity} ×</span><span>${esc(d)}${it.sku ? ` <span class="muted">(${esc(it.sku)})</span>` : ''}${note ? `<span class="note">Note: ${esc(note)}</span>` : ''}</span></label></li>`; }).join('')}</ul>`;
+}
 function stopHtml(s, i) {
-  const t = new Set(ticks(s.id));
   return `<div class="stop ${s.delivered ? 'done' : ''}">
     <h2><span class="num">${i + 1}</span><span>${esc(s.name || 'Customer')}</span><span class="muted" style="font-size:13px">#${esc(s.reference)}</span></h2>
     <div class="addr">📍 ${esc(s.address || 'Address not given — call the customer')}${s.legKm ? ` <span class="muted" style="font-size:13px">· about ${s.legKm} km from the last stop</span>` : ''}</div>
     <div class="acts">${s.address ? `<a class="btn" href="${esc(mapsTo(s.address))}" target="_blank" rel="noopener">🧭 Navigate</a>` : '<span></span>'}${s.phone ? `<a class="btn ghost" href="tel:${esc(s.phone.replace(/\s/g, ''))}">📞 Call ${esc(s.phone)}</a>` : '<span class="muted">No phone</span>'}</div>
     ${s.collect > 0 ? `<div class="collect">💵 COLLECT ${money(s.collect)} — not paid yet</div>` : '<div class="paid">✔ Paid — nothing to collect</div>'}
     ${s.notes ? `<div class="notes"><strong>Notes:</strong> ${esc(s.notes)}</div>` : ''}
-    <ul class="items">${s.items.map((it, n) => { const [d, note] = splitNote(it.description); return `<li><input type="checkbox" data-tick="${esc(s.id)}|${n}" ${t.has(n) ? 'checked' : ''} aria-label="Loaded"><span class="q">${it.quantity} ×</span><span>${esc(d)}${it.sku ? ` <span class="muted">(${esc(it.sku)})</span>` : ''}${note ? `<span class="note">Note: ${esc(note)}</span>` : ''}</span></li>`; }).join('')}</ul>
+    <div style="margin-top:6px">${progressHtml(s)}${s.packingNote ? ` <span class="error">· ${esc(s.packingNote)}</span>` : ''}</div>
+    ${itemsHtml(s)}
     ${s.driverNote && !s.delivered ? `<p class="error" style="margin:6px 0">⚠ ${esc(s.driverNote)}</p>` : ''}
     <div class="done-bar">${s.delivered
       ? `<span class="paid" style="flex:2">✅ Delivered${s.pending ? ' (will send when back online)' : s.deliveredAt ? ' ' + new Date(s.deliveredAt).toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit' }) : ''}</span><button class="btn ghost" data-undo="${esc(s.id)}">Undo</button>`
       : `<button class="btn" data-done="${esc(s.id)}">✅ Delivered</button><button class="btn ghost" data-fail="${esc(s.id)}">Couldn’t deliver</button>`}</div>
   </div>`;
 }
-async function mark(id, delivered, note) {
-  const saveLater = () => {
-    writeJSON('bh_driver_queue', [...queue().filter((q) => q.id !== id), { id, delivered, note: note || null, at: Date.now() }]);
-    applyQueue(); draw(); toast('No signal — saved on the phone, it will send automatically');
-  };
-  if (!navigator.onLine) return saveLater();
-  const { error } = await sb.rpc('driver_set_status', { p_order_id: id, p_delivered: delivered, p_note: note || null });
-  if (error && /fetch|network|Failed/i.test(error.message || '')) return saveLater();
-  if (error) return alert(friendlyError(error));
-  toast(delivered ? 'Marked delivered — the office can see it' : note ? 'Saved — the office can see your note' : 'Undone');
-  load(true);
+
+function drawPackList() {
+  const list = packData.orders, todo = list.filter((o) => !o.packed);
+  document.getElementById('sub').textContent = `${todo.length} order${todo.length === 1 ? '' : 's'} to pack`;
+  const when = (o) => o.fulfilment === 'delivery'
+    ? (o.deliveryDate === packData.today ? '🚚 Delivery today' : o.deliveryDate === packData.tomorrow ? '🚚 Delivery tomorrow' : o.deliveryDate ? '🚚 Delivery ' + fmtDay(o.deliveryDate) : '🚚 Delivery – date not booked')
+    : '🏬 Pick-up';
+  root.innerHTML = `${banners()}${tabsHtml()}
+    ${list.map((o) => { const { n, d } = progress(o);
+      return `<a href="#" class="stop" data-open="${esc(o.id)}" style="display:block;text-decoration:none;color:inherit${o.packed ? ';opacity:.6' : ''}">
+        <h2><span>${esc(o.name || 'Customer')}</span><span class="muted" style="font-size:13px">#${esc(o.reference)}</span></h2>
+        <div><strong>${when(o)}</strong>${o.suburb && o.fulfilment === 'delivery' ? ` · ${esc(o.suburb)}` : ''} · ${o.items.length} line${o.items.length === 1 ? '' : 's'}</div>
+        <div style="height:8px;background:var(--line);border-radius:4px;margin:8px 0 4px"><div style="height:8px;width:${n ? Math.round(d / n * 100) : 0}%;background:${o.packed ? '#1e7b34' : 'var(--brand)'};border-radius:4px"></div></div>
+        <div>${progressHtml(o)}</div></a>`; }).join('') || '<p>Nothing waiting to be packed. 👍</p>'}
+    <p class="muted" style="margin-top:20px">Deliveries for today and tomorrow, deliveries without a date yet, and pick-ups not yet collected. <a href="#" onclick="Auth.signOut();return false">Log out</a></p>`;
+  bindCommon();
+  root.querySelectorAll('[data-open]').forEach((a) => a.onclick = (e) => { e.preventDefault(); packing = a.dataset.open; draw(); scrollTo(0, 0); });
 }
-// "Install as an app" help, until it's installed or hidden.
+function drawPacking() {
+  const o = packData.orders.find((x) => x.id === packing);
+  if (!o) { packing = null; return drawPackList(); }
+  const { n, d } = progress(o);
+  document.getElementById('sub').textContent = `Packing #${o.reference} · ${d} of ${n} packed`;
+  root.innerHTML = `${banners()}${tabsHtml()}<p><button class="btn ghost" id="back">‹ All orders</button></p>
+    <div class="stop">
+      <h2><span>${esc(o.name || 'Customer')}</span><span class="muted" style="font-size:13px">#${esc(o.reference)}</span></h2>
+      <div><strong>${o.fulfilment === 'delivery' ? '🚚 Delivery' + (o.deliveryDate ? ' ' + fmtDay(o.deliveryDate) : ' – date not booked') + (o.suburb ? ' · ' + esc(o.suburb) : '') : '🏬 Pick-up'}</strong></div>
+      ${o.notes ? `<div class="notes"><strong>Notes:</strong> ${esc(o.notes)}</div>` : ''}
+      <p style="margin:8px 0 0;font-size:18px"><strong>${d} of ${n} packed</strong></p>
+      ${itemsHtml(o)}
+      ${o.packingNote ? `<p class="error">⚠ ${esc(o.packingNote)}</p>` : ''}
+      <div class="done-bar">${o.packed
+        ? `<span class="paid" style="flex:2">✅ Order packed${o.packedBy ? ' by ' + esc(o.packedBy) : ''}</span><button class="btn ghost" id="unpack">Undo</button>`
+        : `<button class="btn" id="packed">✅ Order packed</button><button class="btn ghost" id="note">⚠ Add a note (e.g. item short)</button>`}</div>
+    </div>`;
+  bindCommon();
+  root.querySelector('#back').onclick = () => { packing = null; draw(); };
+  const pk = root.querySelector('#packed');
+  if (pk) pk.onclick = () => {
+    const { n: total, d: done } = progress(o);
+    if (done < total && !confirm(`Only ${done} of ${total} lines are ticked. Mark the order packed anyway?`)) return;
+    update({ kind: 'pack', id: o.id, items: o.packedItems, done: true }, 'Order packed — the office can see it'); packing = null;
+  };
+  const un = root.querySelector('#unpack'); if (un) un.onclick = () => update({ kind: 'pack', id: o.id, items: o.packedItems, done: false }, 'Back to packing');
+  const nt = root.querySelector('#note'); if (nt) nt.onclick = () => {
+    const note = prompt('Note for the office (e.g. only 2 of 3 in stock):', o.packingNote || ''); if (!note) return;
+    update({ kind: 'pack', id: o.id, items: o.packedItems, done: false, note }, 'Note sent to the office');
+  };
+}
+// Ticking an item (run or pack screen) saves it for everyone straight away.
+function bindCommon() {
+  const inst = root.querySelector('#install-btn'); if (inst) inst.onclick = async () => { installEvt.prompt(); await installEvt.userChoice; installEvt = null; draw(); };
+  const hide = root.querySelector('#install-hide'); if (hide) hide.onclick = (e) => { e.preventDefault(); writeJSON('bh_install_hidden', 1); draw(); };
+  bindTabs();
+  root.querySelectorAll('[data-tick]').forEach((c) => c.onchange = () => {
+    const [id, n] = c.dataset.tick.split('|');
+    const o = (packData && packData.orders.find((x) => x.id === id)) || (data && data.stops.find((x) => x.id === id));
+    const t = new Set(o.packedItems); c.checked ? t.add(+n) : t.delete(+n);
+    o.packedItems = [...t].sort((a, b) => a - b);
+    if (view === 'pack') drawPacking();
+    update({ kind: 'pack', id, items: o.packedItems, done: !!o.packed }, null, false); // no reload, so quick ticks don't bounce back
+  });
+}
+
+/* ---------- "Install as an app" help, until it's installed or hidden ---------- */
 let installEvt = null;
-window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installEvt = e; if (data) draw(); });
+window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installEvt = e; if (data || packData) draw(); });
 function installHelp() {
   const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
   if (standalone || readJSON('bh_install_hidden', 0)) return '';
@@ -176,7 +272,7 @@ function installHelp() {
 }
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/driver-sw.js', { scope: '/driver' }).catch(() => {});
 function go(d) { date = d; history.replaceState(null, '', '/driver' + (d === syd() ? '' : '?date=' + d)); load(); }
-setInterval(() => { if (document.visibilityState === 'visible' && data) load(true); }, 120000);
+setInterval(() => { if (document.visibilityState === 'visible' && (data || packData) && !packing) load(true); }, 120000);
 start();
 </script>
 </body></html>

@@ -764,6 +764,42 @@ async function deskOrders() {
   return orders;
 }
 
+// Orders waiting to be packed: deliveries booked up to tomorrow (or not yet booked) and pick-ups not yet collected.
+app.get('/api/driver/pack', async (req, res) => {
+  const user = await currentUser(req);
+  if (!user) return res.status(401).json({ error: 'Please log in again.' });
+  if (!['driver', 'admin'].includes(await roleOf(req, user))) return res.status(403).json({ error: 'This page is for the delivery driver and office staff.' });
+  if (!stripe) return res.json({ orders: [] });
+  const today = sydneyDate(), t = new Date(today + 'T12:00:00Z'); t.setUTCDate(t.getUTCDate() + 1);
+  const tomorrow = t.toISOString().slice(0, 10);
+  try {
+    const orders = await deskOrders();
+    const ids = orders.map((o) => o.id);
+    const inList = encodeURIComponent(`(${ids.map((i) => `"${i}"`).join(',')})`);
+    const [statuses, edits] = ids.length ? await Promise.all([
+      sbAsUser(req, `order_status?order_id=in.${inList}&select=*`), sbAsUser(req, `order_edits?order_id=in.${inList}&select=*`)]) : [[], []];
+    const st = Object.fromEntries(statuses.map((r) => [r.order_id, r])), ed = Object.fromEntries(edits.map((r) => [r.order_id, r]));
+    const list = [];
+    for (const o0 of orders) {
+      const e = ed[o0.id], s = st[o0.id] || {};
+      const o = e ? { ...o0, items: e.items, fulfilment: e.fulfilment, address: e.address, notes: e.notes } : o0;
+      if (o.cancelled || ['cancelled', 'delivered', 'collected'].includes(s.status)) continue;
+      const date = s.delivery_date || null;
+      if (o.fulfilment === 'delivery' && date && date > tomorrow) continue;
+      list.push({ id: o.id, reference: o.reference, origin: o.origin, name: o.customer.name || '', fulfilment: o.fulfilment,
+        deliveryDate: date, suburb: (String(o.address).split(',').slice(-1)[0] || '').trim(), notes: o.notes || '', created: o.created,
+        items: (o.items || []).map((i) => ({ quantity: i.quantity, description: i.description, sku: i.sku || '' })),
+        packedItems: s.packed_items || [], packed: !!s.packed_at || s.status === 'packed', packedBy: s.packed_by || '', packingNote: s.packing_note || '' });
+    }
+    const rank = (x) => x.fulfilment === 'delivery' ? (x.deliveryDate === today ? 0 : x.deliveryDate === tomorrow ? 1 : 3) : 2;
+    list.sort((a, b) => a.packed - b.packed || rank(a) - rank(b) || a.created - b.created);
+    res.json({ today, tomorrow, orders: list });
+  } catch (err) {
+    console.error('driver pack error:', err.message);
+    res.status(500).json({ error: 'Could not load orders to pack: ' + err.message });
+  }
+});
+
 app.get('/api/driver/run', async (req, res) => {
   const user = await currentUser(req);
   if (!user) return res.status(401).json({ error: 'Please log in again.' });
@@ -797,6 +833,7 @@ app.get('/api/driver/run', async (req, res) => {
         items: (o.items || []).map((i) => ({ quantity: i.quantity, description: i.description, sku: i.sku || '' })),
         notes: o.notes || '', collect: Math.round(collect * 100) / 100, payUrl: o.payUrl || null,
         delivered: s.status === 'delivered', deliveredAt: s.delivered_at || null, driverNote: s.driver_note || '',
+        packedItems: s.packed_items || [], packed: !!s.packed_at || ['packed', 'delivered'].includes(s.status), packedBy: s.packed_by || '', packingNote: s.packing_note || '',
       });
     }
     res.json({ date, stops: routeOrder(stops).map(({ pos, ...rest }) => rest), unscheduled, warehouse: delivery.rules.origin.label });

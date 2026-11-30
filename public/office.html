@@ -171,6 +171,10 @@ async function renderOrders({ quiet = false } = {}) {
           : '<strong>🏬 Pick up</strong><br><span class="muted">Auburn store</span>'}</td>
         <td>${o.cancelled ? '<span class="status void">Cancelled</span>' : `<select data-status="${o.id}">${['new', 'packed', finalState, 'cancelled'].map((k) => `<option value="${k}" ${k === s ? 'selected' : ''}>${STATUS[k]}</option>`).join('')}</select>`}
           ${statusById[o.id] && statusById[o.id].printed_at ? `<br><span class="muted" style="font-size:12px">Printed ${new Date(statusById[o.id].printed_at).toLocaleDateString('en-AU')}</span>` : ''}
+          ${(() => { const r = statusById[o.id]; if (!r) return ''; const n = (o.items || []).length, d = Math.min((r.packed_items || []).length, n);
+            return r.packed_at ? `<br><span class="muted" style="font-size:12px">📦 Packed${r.packed_by ? ' by ' + esc(r.packed_by) : ''} ${new Date(r.packed_at).toLocaleString('en-AU', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}</span>`
+              : d ? `<br><span style="font-size:12px;color:#b26a00;font-weight:600">📦 Packing ${d}/${n}</span>` : ''; })()}
+          ${statusById[o.id] && statusById[o.id].packing_note ? `<br><span class="error" style="font-size:12px">⚠ Packing: ${esc(statusById[o.id].packing_note)}</span>` : ''}
           ${statusById[o.id] && statusById[o.id].delivered_at ? `<br><span class="muted" style="font-size:12px">🚚 Delivered ${new Date(statusById[o.id].delivered_at).toLocaleString('en-AU', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}</span>` : ''}
           ${statusById[o.id] && statusById[o.id].driver_note && st(o) !== 'delivered' ? `<br><span class="error" style="font-size:12px">⚠ Driver: ${esc(statusById[o.id].driver_note)}</span>` : ''}</td>
         <td><button class="btn" style="padding:8px 12px;font-size:13px" data-print="${o.id}">🖨 Packing list</button>${o.cancelled ? '' : `<br><button class="btn ghost" style="padding:6px 12px;font-size:13px;margin-top:6px" data-edit="${o.id}">✏️ Edit order</button>
