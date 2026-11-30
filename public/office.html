@@ -806,10 +806,14 @@ async function renderDeliveries() {
     ${d.needsDate.length ? `<div class="sched-day" style="border-color:#e9b949"><h3 style="background:#fff8e1">⚠ ${d.needsDate.length} delivery order${d.needsDate.length === 1 ? '' : 's'} need${d.needsDate.length === 1 ? 's' : ''} a delivery day</h3>${d.needsDate.map((x) => stopHtml(x, null)).join('')}</div>` : ''}
     ${shown.map((day) => { const live = day.stops.filter((x) => !x.cancelled), pct = Math.min(100, Math.round(day.usedMin / day.availMin * 100));
       const canPlan = live.some((x) => x.kind === 'order' && !x.window && !x.delivered && x.suggestion && x.suggestion.fits);
+      // Today's progress at a glance, from the driver's taps.
+      const done = live.filter((x) => x.delivered), out = live.filter((x) => x.tripStartedAt && !x.tripReturnedAt), signed = live.filter((x) => x.signed);
+      const tripMin = live.reduce((n, x) => n + (x.tripStartedAt && x.tripReturnedAt ? Math.max(0, (Date.parse(x.tripReturnedAt) - Date.parse(x.tripStartedAt)) / 60000) : 0), 0);
+      const progress = day.date === today && live.length ? `<div style="flex-basis:100%;font-size:14px;font-weight:400;margin-top:2px">📊 Today so far: <strong>${done.length} of ${live.length} delivered</strong>${out.length ? ` · 🚚 ${out.length} out now` : ''}${tripMin ? ` · ${Math.floor(tripMin / 60) ? Math.floor(tripMin / 60) + 'h ' : ''}${Math.round(tripMin % 60)}m on the road` : ''}${done.length ? ` · ✍ ${signed.length} signed` : ''}</div>` : '';
       return `<div class="sched-day"><h3>${dayName(day.date)} <span class="muted" style="font-size:14px;font-weight:400">${live.length} deliver${live.length === 1 ? 'y' : 'ies'}${day.closed ? ' · closed day' : ` · ${day.open}–${day.close}`}</span>
         ${live.length ? `<span class="loadbar" title="About ${Math.round(day.usedMin / 60 * 10) / 10} h of driving and unloading out of ${Math.round(day.availMin / 60 * 10) / 10} h"><span style="width:${pct}%;${pct > 90 ? 'background:#d93025' : ''}"></span></span><span class="muted" style="font-size:13px">~${Math.round(day.usedMin / 60 * 10) / 10} h of ${Math.round(day.availMin / 60 * 10) / 10} h</span>` : ''}
         ${canPlan ? `<button class="btn" style="padding:6px 12px;font-size:13px" data-plan="${day.date}">⏱ Use suggested times</button>` : ''}
-        ${live.length ? `<button class="btn ghost" style="padding:6px 12px;font-size:13px" data-copyday="${day.date}">📋 Copy as text</button>` : ''}</h3>
+        ${live.length ? `<button class="btn ghost" style="padding:6px 12px;font-size:13px" data-copyday="${day.date}">📋 Copy as text</button>` : ''}${progress}</h3>
         ${day.stops.map((x) => stopHtml(x, day.date)).join('') || '<p class="muted" style="padding:10px 14px;margin:0">No deliveries booked.</p>'}</div>`; }).join('')}
     <p class="muted">Showing today and the next two weeks (days with deliveries).</p>`;
   const reload = () => renderDeliveries();
