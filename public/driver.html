@@ -186,13 +186,11 @@ const progressHtml = (o) => { const { n, d } = progress(o);
 function drawRun() {
   const { stops, warehouse, unscheduled } = data, left = stops.filter((s) => !s.delivered);
   document.getElementById('sub').textContent = `${new Date(date + 'T00:00').toLocaleDateString('en-AU', { weekday: 'long', day: 'numeric', month: 'long' })} · ${stops.length} deliver${stops.length === 1 ? 'y' : 'ies'}${stops.length ? ` · ${left.length} to go` : ''}`;
-  const collectTotal = left.reduce((n, s) => n + (s.collect || 0), 0);
   const links = routeLinks(stops, warehouse);
   root.innerHTML = `${banners()}${tabsHtml()}<div class="run-top">
       <button class="btn ghost" data-day="-1">‹ Prev</button><input type="date" id="day" value="${date}"><button class="btn ghost" data-day="1">Next ›</button>
       <button class="btn ghost" id="today">Today</button><button class="btn ghost" onclick="window.print()">🖨 Print run sheet</button></div>
     ${links.length ? `<p class="no-print">${links.map((l, i) => `<a class="btn" href="${esc(l)}" target="_blank" rel="noopener">🗺 Open ${links.length > 1 ? 'leg ' + (i + 1) + ' of the ' : ''}route in Google Maps</a>`).join(' ')}</p>` : ''}
-    ${collectTotal > 0 ? `<div class="collect">💵 Collect ${money(collectTotal)} in total today (see each stop)</div>` : ''}
     ${unscheduled ? `<p class="muted no-print">${unscheduled} delivery order${unscheduled === 1 ? ' has' : 's have'} no delivery date yet — the office sets dates on the order desk.</p>` : ''}
     ${stops.map((s, i) => stopHtml(s, i)).join('') || '<p>No deliveries booked for this day.</p>'}
     <p class="muted no-print" style="margin-top:24px">Booked time slots first, in time order; website orders without a time are fitted in where they add the least driving. Ticks are shared with the office. <a href="#" onclick="Auth.signOut();return false">Log out</a></p>`;
@@ -220,7 +218,6 @@ function stopHtml(s, i) {
     <div>${s.window ? `<span class="slot">🕒 ${esc(s.window)}</span> ` : ''}${s.example ? '<span class="tag ex">Example — practice only</span> ' : s.booked ? '<span class="tag">From the calendar</span> ' : '<span class="tag">Website order</span> '}</div>
     <div class="addr">📍 ${esc(s.address || 'Address not given — call the customer')}${s.addressIsSuburb ? ' <span class="error" style="font-size:13px">(suburb only — call for the street address)</span>' : ''}${s.legKm ? ` <span class="muted" style="font-size:13px">· about ${s.legKm} km from the last stop</span>` : ''}</div>
     <div class="acts">${s.address ? `<a class="btn" href="${esc(mapsTo(s.address))}" target="_blank" rel="noopener">🧭 Navigate</a>` : '<span></span>'}${s.phone ? `<a class="btn ghost" href="tel:${esc(s.phone.replace(/\s/g, ''))}">📞 Call ${esc(s.phone)}</a>` : '<span class="muted">No phone</span>'}</div>
-    ${s.collect > 0 ? `<div class="collect">💵 COLLECT ${money(s.collect)} — not paid yet</div>` : s.collectUnknown ? '<div class="muted" style="margin:8px 0">💵 Check the MYOB invoice for anything to collect</div>' : '<div class="paid">✔ Paid — nothing to collect</div>'}
     ${s.notes ? `<div class="notes"><strong>Notes:</strong> ${esc(s.notes)}</div>` : ''}
     <div style="margin-top:6px">${progressHtml(s)}${s.packingNote ? ` <span class="error">· ${esc(s.packingNote)}</span>` : ''}</div>
     ${itemsHtml(s)}

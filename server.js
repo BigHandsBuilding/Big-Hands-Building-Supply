@@ -817,7 +817,7 @@ function calendarStop(r, s = {}) {
       ? r.items.map((i) => ({ quantity: Number(i.quantity) || 1, description: String(i.description || '').slice(0, 200), sku: String(i.sku || '').slice(0, 40) }))
       : (refs.length ? refs : ['']).map((n) => ({ quantity: 1, description: n ? `Everything on MYOB invoice #${n}` : 'Everything on the MYOB invoice', sku: '' })),
     example: !!r.is_example,
-    notes: r.notes || '', collect: r.collect_amount != null ? Number(r.collect_amount) : 0, collectUnknown: r.collect_amount == null,
+    notes: r.notes || '',
     delivered: s.status === 'delivered', deliveredAt: s.delivered_at || null, driverNote: s.driver_note || '', photo: !!s.pod_path,
     packedItems: s.packed_items || [], packed: !!s.packed_at || ['packed', 'delivered'].includes(s.status), packedBy: s.packed_by || '', packingNote: s.packing_note || '',
   };
@@ -903,14 +903,12 @@ app.get('/api/driver/run', async (req, res) => {
       if (!s.delivery_date) { if (s.status !== 'delivered') unscheduled++; continue; }
       if (s.delivery_date !== date) continue;
       const place = placeFor(o.address);
-      const balance = e ? Math.round((Number(e.total) - Number(e.paid_total)) * 100) / 100 : 0;
-      const collect = !o.paid ? (e ? Number(e.total) : o.total) : (e && !e.settled && balance >= 0.01 ? balance : 0);
       stops.push({
         id: o.id, reference: o.reference, origin: o.origin,
         name: o.customer.name || '', phone: o.customer.phone || '', address: o.address || '',
         pos: place ? { lat: place.lat, lng: place.lng } : null,
         items: (o.items || []).map((i) => ({ quantity: i.quantity, description: i.description, sku: i.sku || '' })),
-        notes: o.notes || '', collect: Math.round(collect * 100) / 100, payUrl: o.payUrl || null,
+        notes: o.notes || '',
         delivered: s.status === 'delivered', deliveredAt: s.delivered_at || null, driverNote: s.driver_note || '', photo: !!s.pod_path,
         packedItems: s.packed_items || [], packed: !!s.packed_at || ['packed', 'delivered'].includes(s.status), packedBy: s.packed_by || '', packingNote: s.packing_note || '',
       });
