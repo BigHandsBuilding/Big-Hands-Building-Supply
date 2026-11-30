@@ -46,6 +46,33 @@ async function start() {
 
 /* ================= Orders ================= */
 let orders = [], statusById = {}, editsById = {}, orderFilter = 'active', orderQuery = '';
+// ---- Double-order protection: the same customer emailing, calling and ordering online ----
+let ordersLoadedAt = 0;
+async function getOrdersCached() {
+  if (orders.length && Date.now() - ordersLoadedAt < 300000) return orders;
+  const s = await Auth.session(); const r = await fetch('/api/office/orders', { headers: { Authorization: 'Bearer ' + s.access_token } });
+  const d = await r.json(); if (!r.ok) throw new Error(d.error || 'Could not load orders');
+  if (!orders.length) { orders = d.orders; ordersLoadedAt = Date.now(); }
+  return d.orders;
+}
+const phoneKey = (p) => String(p || '').replace(/\D/g, '').slice(-8);
+const nameKey = (n) => String(n || '').toLowerCase().replace(/[^a-z ]/g, '').replace(/\s+/g, ' ').trim();
+// Same person if the phone (last 8 digits) or email matches, or the full name (first + last) matches exactly.
+function sameCustomer(a, b) {
+  const pa = phoneKey(a.phone), pb = phoneKey(b.phone), ea = String(a.email || '').toLowerCase().trim(), eb = String(b.email || '').toLowerCase().trim();
+  const na = nameKey(a.name), nb = nameKey(b.name);
+  return (pa.length === 8 && pa === pb) || (!!ea && ea === eb) || (na.includes(' ') && na === nb);
+}
+const daysAgo = (t) => { const d = Math.floor((Date.now() - t) / 864e5); return d <= 0 ? 'today' : d === 1 ? 'yesterday' : d + ' days ago'; };
+// Orders placed for the same customer within 7 days of each other (an edited order's replacement doesn't count).
+function possibleDoubles(list) {
+  const out = {}, live = list.filter((o) => !o.cancelled && (statusById[o.id] || {}).status !== 'cancelled');
+  for (const a of live) for (const b of live) {
+    if (a === b || Math.abs(a.created - b.created) > 7 * 86400 || a.replaces === b.reference || b.replaces === a.reference) continue;
+    if (sameCustomer(a.customer, b.customer)) (out[a.id] = out[a.id] || []).push(b);
+  }
+  return out;
+}
 // Edits saved for PAID orders (Stripe keeps the original payment): items, address and notes shown on the desk and packing slip.
 const round2 = (n) => Math.round(n * 100) / 100;
 function applyEdit(o) {
@@ -120,7 +147,7 @@ async function renderOrders({ quiet = false } = {}) {
     const { data: edits, error: e2 } = ids.length ? await sb.from('order_edits').select('*').in('order_id', ids) : { data: [] };
     if (e2) throw e2;
     editsById = Object.fromEntries(edits.map((r) => [r.order_id, r]));
-    orders = orders.map(applyEdit);
+    orders = orders.map(applyEdit); ordersLoadedAt = Date.now();
   } catch (e) { if (seq === tabSeq && !quiet) tab.innerHTML = `<p class="error">${esc(friendlyError(e))}</p>`; return; }
   if (seq !== tabSeq) return;
   const seenBefore = seenAtOpen;
@@ -142,6 +169,7 @@ async function renderOrders({ quiet = false } = {}) {
     ${unscheduled.length ? `<div class="alert">${unscheduled.length} delivery order${unscheduled.length === 1 ? '' : 's'} still need${unscheduled.length === 1 ? 's' : ''} a delivery date.</div>` : ''}
     <div class="table-scroll"><table class="admin"><thead><tr><th>Order</th><th>Customer</th><th>Items</th><th>Pick-up / delivery</th><th>Status</th><th></th></tr></thead><tbody id="o-rows"></tbody></table></div>
     <p class="muted">Shows the latest 50 online and 50 pay-in-person orders. Pay-in-person orders are marked paid in Stripe (Invoices → Mark as paid).</p>`;
+  const doubles = possibleDoubles(orders);
   const draw = () => {
     const q = orderQuery.trim().toLowerCase(), qDigits = q.replace(/\D/g, '');
     const list = orders.filter((o) => {
@@ -164,7 +192,7 @@ async function renderOrders({ quiet = false } = {}) {
       const finalState = o.fulfilment === 'delivery' ? 'delivered' : 'collected';
       const isNew = seenBefore && o.created > seenBefore;
       return `<tr${isNew ? ' style="background:#fff6dc"' : ''}>
-        <td><strong>#${esc(o.reference)}</strong>${isNew ? ' <span class="status due">New</span>' : ''}${o.warning ? `<br><span class="error" style="font-size:12px">⚠ ${esc(o.warning)}</span>` : ''}<br><span class="muted">${fmtDate(o.created * 1000)}${o.origin && o.origin !== 'Website' ? ' · ' + esc(o.origin) : ''}</span><br>${money(o.total)}<br><span class="status ${o.paid ? 'paid' : 'unpaid'}">${esc(o.payment)}</span>${o.edit ? `<br><span class="muted" style="font-size:12px">✏️ Edited${o.edit.by ? ' by ' + esc(o.edit.by) : ''}</span> ${balanceHtml(o)}` : ''}${o.replaces ? `<br><span class="muted" style="font-size:12px">✏️ Edited (replaces #${esc(o.replaces)})</span>` : ''}${o.payUrl ? `<br><a href="#" data-copy="${esc(o.payUrl)}" style="font-size:12px">Copy payment link</a>` : ''}</td>
+        <td><strong>#${esc(o.reference)}</strong>${isNew ? ' <span class="status due">New</span>' : ''}${doubles[o.id] && !(statusById[o.id] || {}).dup_ok ? `<br><span class="status due" style="font-size:11px">⚠ Same customer as ${doubles[o.id].map((x) => '#' + esc(x.reference)).join(', ')} — double order?</span> <a href="#" data-notdup="${esc(o.id)}" style="font-size:11px">not a double</a>` : ''}${o.warning ? `<br><span class="error" style="font-size:12px">⚠ ${esc(o.warning)}</span>` : ''}<br><span class="muted">${fmtDate(o.created * 1000)}${o.origin && o.origin !== 'Website' ? ' · ' + esc(o.origin) : ''}</span><br>${money(o.total)}<br><span class="status ${o.paid ? 'paid' : 'unpaid'}">${esc(o.payment)}</span>${o.edit ? `<br><span class="muted" style="font-size:12px">✏️ Edited${o.edit.by ? ' by ' + esc(o.edit.by) : ''}</span> ${balanceHtml(o)}` : ''}${o.replaces ? `<br><span class="muted" style="font-size:12px">✏️ Edited (replaces #${esc(o.replaces)})</span>` : ''}${o.payUrl ? `<br><a href="#" data-copy="${esc(o.payUrl)}" style="font-size:12px">Copy payment link</a>` : ''}</td>
         <td>${esc(o.customer.name)}<br>${o.customer.phone ? `<a href="tel:${esc(o.customer.phone)}">${esc(o.customer.phone)}</a><br>` : ''}<span class="muted">${esc(o.customer.email || '')}</span></td>
         <td>${o.items.slice(0, 4).map((i) => `${i.quantity} × ${itemHtml(i.description)}`).join('<br>')}${o.items.length > 4 ? `<br><span class="muted">+ ${o.items.length - 4} more</span>` : ''}<br><span class="muted">${count} item${count === 1 ? '' : 's'}</span>${o.notes ? `<br><em>“${esc(o.notes)}”</em>` : ''}</td>
         <td>${o.fulfilment === 'delivery'
@@ -187,6 +215,11 @@ async function renderOrders({ quiet = false } = {}) {
     document.querySelectorAll('[data-print]').forEach((el) => el.onclick = () => printOrders([orders.find((o) => o.id === el.dataset.print)]));
     document.querySelectorAll('[data-copy]').forEach((el) => el.onclick = (e) => { e.preventDefault(); copyText(el.dataset.copy); });
     document.querySelectorAll('[data-edit]').forEach((el) => el.onclick = () => openNewOrder({ edit: orders.find((o) => o.id === el.dataset.edit) }));
+    document.querySelectorAll('[data-notdup]').forEach((el) => el.onclick = async (e) => {
+      e.preventDefault(); const id = el.dataset.notdup;
+      for (const x of [id, ...(doubles[id] || []).map((y) => y.id)]) await saveStatus(x, { dup_ok: true });
+      renderOrders({ quiet: true });
+    });
     document.querySelectorAll('[data-myobcopy]').forEach((el) => el.onclick = () => copyForMyob(orders.find((o) => o.id === el.dataset.myobcopy)));
     document.querySelectorAll('[data-myob]').forEach((el) => el.onchange = async () => {
       // Ask for the MYOB invoice number: it links this order to its Outlook calendar booking ("Inv45740/…") so it isn't delivered twice.
@@ -270,6 +303,15 @@ async function renderEnquiries({ quiet = false } = {}) {
   const { data: msgRows } = rows.length ? await sb.from('enquiry_messages').select('*').in('enquiry_id', rows.map((r) => r.id)).order('created_at') : { data: [] };
   const msgs = {};
   for (const m of msgRows || []) (msgs[m.enquiry_id] = msgs[m.enquiry_id] || []).push(m);
+  // Has this customer already ordered (online, by phone or at the counter) since they enquired?
+  let ordList = []; try { ordList = await getOrdersCached(); } catch {}
+  if (seq !== tabSeq) return;
+  const orderedFor = (r) => r.order_ref ? null : ordList.find((o) => !o.cancelled && o.created * 1000 >= Date.parse(r.created_at) - 86400e3 && (sameCustomer(o.customer, r) || sameCustomer(o.customer, { email: r.reply_to })));
+  const orderLine = (r) => {
+    if (r.order_ref) return `<p class="enq-product" style="color:#1e7b34">🧾 Ordered as <strong>#${esc(r.order_ref)}</strong></p>`;
+    const o = ['won', 'closed'].includes(r.status) ? null : orderedFor(r);
+    return o ? `<p class="enq-product" style="background:#fff8e1;padding:4px 8px;border-radius:4px">🧾 ${esc(r.name)} placed order <strong>#${esc(o.reference)}</strong> ${daysAgo(o.created * 1000)} (${money(o.total)}). If that’s this enquiry, <a href="#" data-linkorder="${r.id}|${esc(o.reference)}">mark it as ordered</a> so nobody quotes it again.</p>` : '';
+  };
   const matchFor = (r) => matchProduct([r.product, r.subject && r.subject.replace(/^.*replied to your ad/i, ''), r.source === 'website' ? '' : r.message.slice(0, 200)].filter(Boolean).join(' '), cat);
   const fmtWhen = (d) => `${fmtDate(d)} ${new Date(d).toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit' })}`;
   const chip = (f, label) => `<a href="#" class="chip ${enqFilter === f ? 'active' : ''}" data-f="${f}">${label}</a>`;
@@ -300,6 +342,7 @@ async function renderEnquiries({ quiet = false } = {}) {
         <div class="meta"><span>${fmtDate(r.created_at)} ${new Date(r.created_at).toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit' })}</span>
           ${r.phone ? `<span>📞 <a href="tel:${esc(r.phone)}">${esc(r.phone)}</a></span>` : ''}${r.source === 'gumtree' ? '<span>✉ via Gumtree</span>' : `<span>✉ <a href="${esc(replyLink(r))}">${esc(r.email)}</a></span>`}
           ${r.suburb ? `<span>📍 ${esc(r.suburb)}</span>` : ''}${r.service ? `<span>🏷 ${esc(r.service)}</span>` : ''}</div>
+        ${orderLine(r)}
         ${(() => { const m = matchFor(r); const pi = m && priceInfo(m);
           return r.product || m ? `<p class="enq-product">🏷 ${r.product ? `${r.source === 'gumtree' ? 'Gumtree ad' : 'About'}: <strong>${esc(r.product)}</strong>` : 'Looks like:'}${m ? `${r.product ? ' · ' : ' '}on our site: <a href="/product?handle=${encodeURIComponent(m.handle)}" target="_blank" rel="noopener">${esc(m.title)}</a>${pi && !pi.onRequest ? ` (${pi.from ? 'from ' : ''}${money(pi.min)})` : ''}` : ''}</p>` : ''; })()}
         ${r.subject && r.source !== 'gumtree' ? `<p style="margin:0 0 4px"><strong>${esc(r.subject)}</strong></p>` : ''}
@@ -329,6 +372,11 @@ async function renderEnquiries({ quiet = false } = {}) {
       const r = rows.find((x) => x.id === +el.dataset.quote);
       const m = matchFor(r);
       openNewOrder({ name: r.name, phone: r.phone || '', email: r.source === 'gumtree' ? '' : r.email, notes: '', enquiry: r, search: m ? m.title : '' });
+    });
+    document.querySelectorAll('[data-linkorder]').forEach((el) => el.onclick = async (e) => {
+      e.preventDefault(); const [id, ref] = el.dataset.linkorder.split('|');
+      const { error } = await sb.from('enquiries').update({ status: 'won', order_ref: ref, updated_at: new Date().toISOString() }).eq('id', +id);
+      if (error) return alert(friendlyError(error)); toast('Marked as ordered'); renderEnquiries({ quiet: true });
     });
     document.querySelectorAll('[data-tpl]').forEach((el) => el.onchange = () => {
       const r = rows.find((x) => x.id === +el.dataset.tpl), t = QUICK_REPLIES[el.value]; if (!t) return;
@@ -1319,6 +1367,7 @@ async function openNewOrder(prefill = {}) {
       <div style="position:relative"><label for="no-phone">Phone</label><input id="no-phone" type="tel" required autocomplete="off"></div>
       <div class="full" id="no-suggest" hidden style="border:1px solid var(--line);border-radius:4px;background:#fff;margin-top:-6px"></div>
       <div class="full"><label for="no-email">Email <span class="muted">(needed for a payment link or receipt)</span></label><input id="no-email" type="email"></div>
+      <div class="full" id="no-dupes" hidden style="background:#fff8e1;border:1px solid #e9b949;border-radius:6px;padding:8px 12px"></div>
       <div class="full"><label>Pick-up or delivery</label>
         <label class="check"><input type="radio" name="no-ful" value="pickup" checked> Pick up from Auburn</label>
         <label class="check"><input type="radio" name="no-ful" value="delivery"> Delivery</label></div>
@@ -1337,7 +1386,7 @@ async function openNewOrder(prefill = {}) {
       <div class="full" id="no-paysec"><label>Payment</label>
         <label class="check"><input type="radio" name="no-pay" value="paid"> Paid now
           <select id="no-method" style="margin-left:8px"><option value="">How?</option><option value="card">Card (EFTPOS)</option><option value="cash">Cash</option><option value="transfer">Bank transfer</option></select></label>
-        <label class="check"><input type="radio" name="no-pay" value="later" checked> Pays on pick-up / delivery</label>
+        <label class="check"><input type="radio" name="no-pay" value="later" checked> Pays later (on pick-up, or before delivery)</label>
         <label class="check"><input type="radio" name="no-pay" value="link"> Email the customer a payment link (card, via Stripe)</label></div>
       <div class="full"><p id="no-msg" class="error"></p>
         <button class="btn" id="no-submit">Create order</button> <button type="button" class="btn ghost" id="no-quote">🖨 Print quote instead</button> <button type="button" class="btn ghost" id="no-emailquote">✉ Email quote</button> <button type="button" class="btn ghost" id="no-cancel">Cancel</button></div>
@@ -1358,13 +1407,33 @@ async function openNewOrder(prefill = {}) {
     box.querySelectorAll('[data-sug]').forEach((el) => el.onclick = (e) => {
       e.preventDefault(); const c = list[+el.dataset.sug];
       $('#no-name').value = c.name || ''; $('#no-phone').value = c.phone || ''; $('#no-email').value = c.email || ''; box.hidden = true;
+      checkDupes();
     });
   };
+  // Already ordering or talking to us? Show their recent orders and open enquiries before a second order gets made.
+  let dupes = { orders: [], enquiries: [] };
+  const checkDupes = async () => {
+    const box = $('#no-dupes'), who = { name: $('#no-name').value, phone: $('#no-phone').value, email: $('#no-email').value };
+    if (prefill.edit || (!phoneKey(who.phone) && !who.email.trim() && !nameKey(who.name).includes(' '))) { box.hidden = true; dupes = { orders: [], enquiries: [] }; return; }
+    let os = [], es = [];
+    try { os = (await getOrdersCached()).filter((o) => !o.cancelled && Date.now() / 1000 - o.created < 30 * 86400 && sameCustomer(o.customer, who)); } catch {}
+    try { const { data } = await sb.from('enquiries').select('id, name, email, reply_to, phone, product, status, created_at, source, order_ref').neq('status', 'closed').gte('created_at', new Date(Date.now() - 60 * 864e5).toISOString());
+      es = (data || []).filter((e) => !(prefill.enquiry && e.id === prefill.enquiry.id) && (sameCustomer(e, who) || sameCustomer({ email: e.reply_to }, who))); } catch {}
+    dupes = { orders: os, enquiries: es };
+    if (!os.length && !es.length) { box.hidden = true; return; }
+    box.hidden = false;
+    box.innerHTML = `<strong>⚠ Check this isn’t a double-up — this customer already has:</strong><ul style="margin:4px 0 0;padding-left:18px">
+      ${os.map((o) => `<li>Order <strong>#${esc(o.reference)}</strong> (${daysAgo(o.created * 1000)}, ${money(o.total)}, ${o.fulfilment === 'delivery' ? 'delivery' : 'pick-up'}, ${esc(o.payment)}) — ${esc((o.items || []).slice(0, 3).map((i) => i.quantity + ' × ' + String(i.description).split(' — NOTE')[0]).join('; '))}${(o.items || []).length > 3 ? '…' : ''}</li>`).join('')}
+      ${es.map((e) => `<li>${e.source === 'gumtree' ? 'Gumtree' : e.source === 'email' ? 'Email' : 'Website'} enquiry (${daysAgo(Date.parse(e.created_at))}${e.product ? ', about ' + esc(e.product) : ''}) — ${e.order_ref ? `already ordered as <strong>#${esc(e.order_ref)}</strong>` : esc(e.status.replace('_', ' '))}</li>`).join('')}
+    </ul><span class="muted" style="font-size:13px">If they’re changing or adding to an existing order, close this and use <strong>Edit</strong> on that order instead.</span>`;
+  };
+  ['#no-name', '#no-phone', '#no-email'].forEach((q) => $(q).addEventListener('change', checkDupes));
   $('#no-name').oninput = () => suggest($('#no-name').value);
   $('#no-phone').oninput = () => suggest($('#no-phone').value);
   if (prefill.name) $('#no-name').value = prefill.name;
   if (prefill.phone) $('#no-phone').value = prefill.phone;
   if (prefill.email) $('#no-email').value = prefill.email;
+  if (prefill.name || prefill.phone || prefill.email) checkDupes();
   if (prefill.notes) $('#no-notes').value = prefill.notes;
   if (prefill.lines) lines.push(...prefill.lines);
   if (prefill.enquiry) {
@@ -1533,6 +1602,9 @@ async function openNewOrder(prefill = {}) {
     if (editing) return saveEdit(msg, btn);
     if (payment === 'paid' && !$('#no-method').value) { msg.textContent = 'Choose how the customer paid (card, cash or bank transfer).'; return; }
     if (payment === 'link' && !$('#no-email').value.trim()) { msg.textContent = 'Enter the customer’s email to send them a payment link.'; return; }
+    await checkDupes();
+    const recent = dupes.orders.filter((o) => Date.now() / 1000 - o.created < 14 * 86400 && !prefill.settles);
+    if (recent.length && !confirm(`This customer already has ${recent.map((o) => `#${o.reference} (${daysAgo(o.created * 1000)}, ${money(o.total)})`).join(' and ')}.\n\nCreate a NEW, separate order anyway?\n\nIf they’re changing or adding to that order, press Cancel and use Edit on the order desk instead.`)) return;
     btn.disabled = true; btn.textContent = 'Creating…';
     const fulfilment = bg.querySelector('[name=no-ful]:checked').value;
     try {
@@ -1544,6 +1616,9 @@ async function openNewOrder(prefill = {}) {
       const out = await res.json();
       if (!res.ok) throw new Error(out.error || 'Could not create the order');
       if (fulfilment === 'delivery' && $('#no-date').value) await saveStatus(out.id, { delivery_date: $('#no-date').value });
+      // Made from an enquiry: mark it won and link the order, so nobody quotes or orders it again.
+      if (prefill.enquiry) await sb.from('enquiries').update({ status: 'won', order_ref: out.reference, updated_at: new Date().toISOString() }).eq('id', prefill.enquiry.id);
+      ordersLoadedAt = 0;
       bg.querySelector('.modal').innerHTML = `<h2 style="margin-top:0">Order #${esc(out.reference)} created ✅</h2>
         <p>Total <strong>${money(out.total)}</strong>. It’s now on the order desk.</p>
         ${payment === 'link' ? `<div class="info-box">Stripe has emailed the payment link to the customer. You can also copy it to send by text:<br><a href="#" id="no-copy">Copy payment link</a></div>` : ''}
