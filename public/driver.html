@@ -117,9 +117,11 @@ function applyQueue() {
 const isNetErr = (error) => error && /fetch|network|Failed/i.test(error.message || '');
 function applyTrip(o, q) {
   const t = new Date(q.at).toISOString();
-  if (q.action === 'start') { o.tripStartedAt = t; o.tripReturnedAt = null; o.delivered = false; }
+  if (q.action === 'start') { o.tripStartedAt = t; o.tripReturnedAt = null; o.tripPrevStartedAt = null; o.delivered = false; }
+  else if (q.action === 'resume') { o.tripStartedAt = o.tripPrevStartedAt || t; o.tripReturnedAt = null; o.tripPrevStartedAt = null; }
   else if (q.action === 'back') { o.tripStartedAt = o.tripStartedAt || t; o.tripReturnedAt = t; o.delivered = true; o.deliveredAt = t; }
-  else { o.tripStartedAt = null; o.tripReturnedAt = null; o.delivered = false; }
+  else if (q.action === 'undo_back') { o.tripReturnedAt = null; o.delivered = false; o.deliveredAt = null; }
+  else if (q.action === 'undo_start') { o.tripPrevStartedAt = o.tripStartedAt || o.tripPrevStartedAt; o.tripStartedAt = null; o.tripReturnedAt = null; }
 }
 const send = (q) => q.kind === 'trip' ? sb.rpc('driver_trip', { p_order_id: q.id, p_action: q.action, p_at: new Date(q.at).toISOString() })
   : (q.kind || 'deliver') === 'deliver'
@@ -217,7 +219,19 @@ function drawRun() {
     update({ kind: 'trip', action: 'start', id: b.dataset.start }, 'Delivery started — drive safe');
   });
   root.querySelectorAll('[data-back]').forEach((b) => b.onclick = () => update({ kind: 'trip', action: 'back', id: b.dataset.back }, 'Welcome back — marked delivered'));
-  root.querySelectorAll('[data-undo]').forEach((b) => b.onclick = (e) => { e.preventDefault(); update({ kind: 'trip', action: 'undo', id: b.dataset.undo }, 'Undone'); });
+  // Undo only steps back one stage and always asks first, so a stray tap can't lose a trip time.
+  const stopOf = (id) => data.stops.find((x) => x.id === id);
+  root.querySelectorAll('[data-undo-back]').forEach((b) => b.onclick = () => {
+    const s = stopOf(b.dataset.undoBack);
+    if (!confirm(`Not delivered after all?\n\nThis puts ${s.name} back to “on the way”.${s.tripStartedAt ? ` The start time (${hm(s.tripStartedAt)}) is kept.` : ''}`)) return;
+    update({ kind: 'trip', action: 'undo_back', id: s.id }, 'Back to “on the way” — start time kept');
+  });
+  root.querySelectorAll('[data-undo-start]').forEach((b) => b.onclick = (e) => {
+    e.preventDefault(); const s = stopOf(b.dataset.undoStart);
+    if (!confirm(`Undo starting ${s.name}?\n\nThe start time (${hm(s.tripStartedAt)}) is saved — you can tap “Resume trip” to carry on with it.`)) return;
+    update({ kind: 'trip', action: 'undo_start', id: s.id }, 'Start undone — tap Resume if that was a mistake');
+  });
+  root.querySelectorAll('[data-resume]').forEach((b) => b.onclick = () => update({ kind: 'trip', action: 'resume', id: b.dataset.resume }, 'Trip resumed with the original start time'));
   root.querySelectorAll('[data-fail]').forEach((b) => b.onclick = () => {
     const note = prompt('What happened? (e.g. nobody home, access blocked) — the office will see this'); if (note === null) return;
     update({ kind: 'deliver', id: b.dataset.fail, delivered: false, note: note || 'Could not deliver' }, 'Saved — the office can see your note');
@@ -239,12 +253,12 @@ function stopHtml(s, i) {
     ${itemsHtml(s)}
     ${s.driverNote && !s.delivered ? `<p class="error" style="margin:6px 0">⚠ ${esc(s.driverNote)}</p>` : ''}
     <div class="done-bar">${s.delivered
-      ? `<span class="paid" style="flex:2">✅ Delivered${s.tripStartedAt && s.tripReturnedAt ? ` — trip took ${dur(s.tripStartedAt, s.tripReturnedAt)} (${hm(s.tripStartedAt)}–${hm(s.tripReturnedAt)})` : s.deliveredAt ? ' ' + hm(s.deliveredAt) : ''}${s.pending ? ' · will send when back online' : ''}${s.photo ? ' · 📷 photo saved' : ''}</span><button class="btn ghost" data-undo="${esc(s.id)}">Undo</button>`
+      ? `<span class="paid" style="flex:2">✅ Delivered${s.tripStartedAt && s.tripReturnedAt ? ` — trip took ${dur(s.tripStartedAt, s.tripReturnedAt)} (${hm(s.tripStartedAt)}–${hm(s.tripReturnedAt)})` : s.deliveredAt ? ' ' + hm(s.deliveredAt) : ''}${s.pending ? ' · will send when back online' : ''}${s.photo ? ' · 📷 photo saved' : ''}</span><button class="btn ghost" data-undo-back="${esc(s.id)}">Undo</button>`
       : s.tripStartedAt && !s.tripReturnedAt
       ? `<div class="onway" style="flex-basis:100%">🚚 On the way since ${hm(s.tripStartedAt)} (${dur(s.tripStartedAt, Date.now())})</div><button class="btn" data-back="${esc(s.id)}">🏁 Back from delivery</button><button class="btn ghost" data-fail="${esc(s.id)}">Couldn’t deliver</button>`
-      : `<button class="btn" data-start="${esc(s.id)}">🚚 Start delivery</button><button class="btn ghost" data-fail="${esc(s.id)}">Couldn’t deliver</button>`}</div>
+      : `${s.tripPrevStartedAt && !s.tripReturnedAt ? `<button class="btn" data-resume="${esc(s.id)}">↩ Resume trip started ${hm(s.tripPrevStartedAt)}</button>` : ''}<button class="btn${s.tripPrevStartedAt && !s.tripReturnedAt ? ' ghost' : ''}" data-start="${esc(s.id)}">🚚 ${s.tripPrevStartedAt || s.tripReturnedAt ? 'Start a new trip' : 'Start delivery'}</button><button class="btn ghost" data-fail="${esc(s.id)}">Couldn’t deliver</button>`}</div>
     ${s.delivered && !s.photo ? `<p class="no-print" style="margin:6px 0 0;font-size:13px"><a href="#" data-photo="${esc(s.id)}">📷 Add a photo (optional)</a></p>` : ''}
-    ${s.tripStartedAt && !s.tripReturnedAt && !s.delivered ? `<p class="no-print" style="margin:6px 0 0;font-size:13px"><a href="#" data-undo="${esc(s.id)}">Started by mistake? Undo</a></p>` : ''}
+    ${s.tripStartedAt && !s.tripReturnedAt && !s.delivered ? `<p class="no-print" style="margin:6px 0 0;font-size:13px"><a href="#" data-undo-start="${esc(s.id)}">Started by mistake? Undo start</a></p>` : ''}
   </div>`;
 }
 
