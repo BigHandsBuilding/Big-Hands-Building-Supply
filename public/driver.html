@@ -3,6 +3,11 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Delivery Run – Big Hands Building Supply</title>
 <meta name="robots" content="noindex">
+<link rel="manifest" href="/driver.webmanifest">
+<meta name="theme-color" content="#127fb5">
+<meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default"><meta name="apple-mobile-web-app-title" content="BH Deliveries">
+<link rel="apple-touch-icon" href="/img/apple-touch-icon.png">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Karla:wght@400;600&family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/styles.css"><script src="/app.js"></script><script src="/vendor/supabase.js"></script><script src="/auth.js"></script>
 <style>
@@ -26,6 +31,10 @@
   .stop .done-bar{display:flex;gap:8px;flex-wrap:wrap}
   .stop .done-bar .btn{flex:1;padding:12px;font-size:15px}
   footer.site,nav.main{display:none!important}
+  /* Opened from the home-screen icon: just the run, no shop header. */
+  @media (display-mode: standalone){ header.site,.notice-bar{display:none!important} .page-head{padding-top:calc(14px + env(safe-area-inset-top))} }
+  .offline{background:#fff4d6;border:1px solid #e9b949;border-radius:6px;padding:8px 10px;margin:0 0 12px;font-size:14px}
+  .install{background:#eef6fb;border:1px solid #b9dcee;border-radius:6px;padding:10px 12px;margin:0 0 12px;font-size:14px}
   @media print{ header.site,footer.site,.run-top,.acts,.done-bar,.no-print{display:none!important} .stop{break-inside:avoid;opacity:1!important} }
 </style>
 </head><body>
@@ -57,22 +66,52 @@ async function start() {
   if (!s) return renderLogin(root, { title: 'Driver login', intro: 'Log in to see today’s deliveries.', onDone: start });
   load();
 }
+// Saved on the phone so the run still shows without signal, and Delivered taps made offline are sent later.
+const runKey = (d) => 'bh_run_' + d;
+const readJSON = (k, dflt) => { try { return JSON.parse(localStorage.getItem(k)) ?? dflt; } catch { return dflt; } };
+const writeJSON = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
+let offlineSince = null;
 async function load(quiet) {
-  if (!quiet) root.innerHTML = 'Loading deliveries…';
+  if (!quiet && !data) root.innerHTML = 'Loading deliveries…';
+  await flushQueue();
   try {
     const s = await Auth.session();
     const r = await fetch('/api/driver/run?date=' + date, { headers: { Authorization: 'Bearer ' + s.access_token } });
-    const d = await r.json(); if (!r.ok) throw new Error(d.error || 'Could not load deliveries');
-    data = d; draw();
-  } catch (e) { root.innerHTML = `<p class="error">${esc(e.message)}</p><p><button class="btn ghost" onclick="Auth.signOut()">Log out</button></p>`; }
+    const d = await r.json(); if (!r.ok) throw Object.assign(new Error(d.error || 'Could not load deliveries'), { server: true });
+    data = d; offlineSince = null; writeJSON(runKey(date), { at: Date.now(), data: d }); applyQueue(); draw();
+  } catch (e) {
+    const saved = readJSON(runKey(date), null);
+    if (!e.server && saved) { data = saved.data; offlineSince = saved.at; applyQueue(); draw(); return; }
+    root.innerHTML = `<p class="error">${esc(e.server ? e.message : 'No signal, and this day hasn’t been loaded on this phone yet.')}</p><p><button class="btn" onclick="load()">Try again</button> <button class="btn ghost" onclick="Auth.signOut()">Log out</button></p>`;
+  }
 }
+// Delivered / not delivered taps waiting to be sent (no signal at the time).
+const queue = () => readJSON('bh_driver_queue', []);
+function applyQueue() {
+  for (const q of queue()) { const st = data && data.stops.find((x) => x.id === q.id); if (st) { st.delivered = q.delivered; if (q.note) st.driverNote = q.note; st.pending = true; } }
+}
+let flushing = false;
+async function flushQueue() {
+  const q = queue(); if (!q.length || !navigator.onLine || flushing) return;
+  flushing = true;
+  const left = [];
+  for (const item of q) {
+    const { error } = await sb.rpc('driver_set_status', { p_order_id: item.id, p_delivered: item.delivered, p_note: item.note || null });
+    if (error && /fetch|network|Failed/i.test(error.message || '')) left.push(item);
+  }
+  writeJSON('bh_driver_queue', left);
+  flushing = false;
+  if (q.length && !left.length) toast('Sent your saved updates to the office');
+}
+window.addEventListener('online', () => load(true));
 function draw() {
   const { stops, warehouse, unscheduled } = data, left = stops.filter((s) => !s.delivered);
   const d = new Date(date + 'T00:00');
   document.getElementById('sub').textContent = `${d.toLocaleDateString('en-AU', { weekday: 'long', day: 'numeric', month: 'long' })} · ${stops.length} deliver${stops.length === 1 ? 'y' : 'ies'}${stops.length ? ` · ${left.length} to go` : ''}`;
   const collectTotal = left.reduce((n, s) => n + (s.collect || 0), 0);
   const links = routeLinks(stops, warehouse);
-  root.innerHTML = `<div class="run-top">
+  root.innerHTML = `${installHelp()}${offlineSince ? `<div class="offline">📴 No signal — showing the run as it was at ${new Date(offlineSince).toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit' })}. Deliveries you mark are saved and sent when you’re back online.</div>` : ''}
+    ${queue().length ? `<div class="offline">⏳ ${queue().length} update${queue().length === 1 ? '' : 's'} waiting to send to the office.</div>` : ''}<div class="run-top">
       <button class="btn ghost" data-day="-1">‹ Prev</button><input type="date" id="day" value="${date}"><button class="btn ghost" data-day="1">Next ›</button>
       <button class="btn ghost" id="today">Today</button><button class="btn ghost" onclick="window.print()">🖨 Print run sheet</button></div>
     ${links.length ? `<p class="no-print">${links.map((l, i) => `<a class="btn" href="${esc(l)}" target="_blank" rel="noopener">🗺 Open ${links.length > 1 ? 'leg ' + (i + 1) + ' of the ' : ''}route in Google Maps</a>`).join(' ')}</p>` : ''}
@@ -80,6 +119,8 @@ function draw() {
     ${unscheduled ? `<p class="muted no-print">${unscheduled} delivery order${unscheduled === 1 ? ' has' : 's have'} no delivery date yet — the office sets dates on the order desk.</p>` : ''}
     ${stops.map((s, i) => stopHtml(s, i)).join('') || '<p>No deliveries booked for this day.</p>'}
     <p class="muted no-print" style="margin-top:24px">Stops are in driving order from the warehouse. Loaded ticks are saved on this phone. <a href="#" onclick="Auth.signOut();return false">Log out</a></p>`;
+  const inst = root.querySelector('#install-btn'); if (inst) inst.onclick = async () => { installEvt.prompt(); await installEvt.userChoice; installEvt = null; draw(); };
+  const hide = root.querySelector('#install-hide'); if (hide) hide.onclick = (e) => { e.preventDefault(); writeJSON('bh_install_hidden', 1); draw(); };
   root.querySelectorAll('[data-day]').forEach((b) => b.onclick = () => { const x = new Date(date + 'T12:00'); x.setDate(x.getDate() + +b.dataset.day); go(x.toISOString().slice(0, 10)); });
   root.querySelector('#day').onchange = (e) => go(e.target.value);
   root.querySelector('#today').onclick = () => go(syd());
@@ -104,16 +145,36 @@ function stopHtml(s, i) {
     <ul class="items">${s.items.map((it, n) => { const [d, note] = splitNote(it.description); return `<li><input type="checkbox" data-tick="${esc(s.id)}|${n}" ${t.has(n) ? 'checked' : ''} aria-label="Loaded"><span class="q">${it.quantity} ×</span><span>${esc(d)}${it.sku ? ` <span class="muted">(${esc(it.sku)})</span>` : ''}${note ? `<span class="note">Note: ${esc(note)}</span>` : ''}</span></li>`; }).join('')}</ul>
     ${s.driverNote && !s.delivered ? `<p class="error" style="margin:6px 0">⚠ ${esc(s.driverNote)}</p>` : ''}
     <div class="done-bar">${s.delivered
-      ? `<span class="paid" style="flex:2">✅ Delivered${s.deliveredAt ? ' ' + new Date(s.deliveredAt).toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit' }) : ''}</span><button class="btn ghost" data-undo="${esc(s.id)}">Undo</button>`
+      ? `<span class="paid" style="flex:2">✅ Delivered${s.pending ? ' (will send when back online)' : s.deliveredAt ? ' ' + new Date(s.deliveredAt).toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit' }) : ''}</span><button class="btn ghost" data-undo="${esc(s.id)}">Undo</button>`
       : `<button class="btn" data-done="${esc(s.id)}">✅ Delivered</button><button class="btn ghost" data-fail="${esc(s.id)}">Couldn’t deliver</button>`}</div>
   </div>`;
 }
 async function mark(id, delivered, note) {
+  const saveLater = () => {
+    writeJSON('bh_driver_queue', [...queue().filter((q) => q.id !== id), { id, delivered, note: note || null, at: Date.now() }]);
+    applyQueue(); draw(); toast('No signal — saved on the phone, it will send automatically');
+  };
+  if (!navigator.onLine) return saveLater();
   const { error } = await sb.rpc('driver_set_status', { p_order_id: id, p_delivered: delivered, p_note: note || null });
+  if (error && /fetch|network|Failed/i.test(error.message || '')) return saveLater();
   if (error) return alert(friendlyError(error));
   toast(delivered ? 'Marked delivered — the office can see it' : note ? 'Saved — the office can see your note' : 'Undone');
   load(true);
 }
+// "Install as an app" help, until it's installed or hidden.
+let installEvt = null;
+window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installEvt = e; if (data) draw(); });
+function installHelp() {
+  const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+  if (standalone || readJSON('bh_install_hidden', 0)) return '';
+  const ios = /iphone|ipad|ipod/i.test(navigator.userAgent);
+  return `<div class="install no-print">📲 <strong>Put this on your home screen</strong> so it opens like an app. ${installEvt
+    ? '<button class="btn" id="install-btn" style="padding:6px 12px;font-size:13px;margin-left:6px">Install app</button>'
+    : ios ? 'In Safari tap the <strong>Share</strong> button (square with an arrow), then <strong>Add to Home Screen</strong>.'
+          : 'In Chrome tap the <strong>⋮</strong> menu, then <strong>Add to Home screen</strong> or <strong>Install app</strong>.'}
+    <a href="#" id="install-hide" style="float:right;font-size:12px">Hide</a></div>`;
+}
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('/driver-sw.js', { scope: '/driver' }).catch(() => {});
 function go(d) { date = d; history.replaceState(null, '', '/driver' + (d === syd() ? '' : '?date=' + d)); load(); }
 setInterval(() => { if (document.visibilityState === 'visible' && data) load(true); }, 120000);
 start();
