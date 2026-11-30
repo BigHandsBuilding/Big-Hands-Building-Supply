@@ -232,6 +232,15 @@ async function mailEnabled() {
   try { const s = await Auth.session(); const r = await fetch('/api/office/mail-status', { headers: { Authorization: 'Bearer ' + s.access_token } }); mailOn = r.ok && (await r.json()).enabled; } catch { mailOn = false; }
   return mailOn;
 }
+// Quick replies for common questions. Filled in with the customer's name and the product they asked about.
+const HOURS_TEXT = 'Monday to Friday 7:00am–4:30pm and Saturday 7:30am–1:30pm (closed Sundays and public holidays)';
+const QUICK_REPLIES = {
+  available: { label: 'Yes, still available', text: (c) => `Hi ${c.first},\n\nThanks for your message. Yes, ${c.product ? 'the ' + c.product + ' is' : 'it is'} still available${c.price ? ` (${c.price} inc GST)` : ''}.${c.link ? `\n\nYou can see the sizes and colours, and order online, here: ${c.link}` : ''}\n\nYou're welcome to pick up from our warehouse at 60-68 Hampstead Road, Auburn — ${HOURS_TEXT} — or we can deliver. Just let us know your suburb and the quantity you need.` },
+  delivery: { label: 'Delivery cost', text: (c) => `Hi ${c.first},\n\nWe deliver across Sydney from our Auburn warehouse. The cost depends on the distance and what you're ordering — most orders within 10 km are $187 inc GST and within 30 km $198 inc GST, with a little more for decking, long panels and routes that use toll roads. Full details: ${location.origin}/policies#delivery\n\nIf you send us your suburb or postcode and what you'd like to order, we'll confirm the exact price.` },
+  hours: { label: 'Pick-up hours & address', text: (c) => `Hi ${c.first},\n\nYou're welcome to pick up from our warehouse at 60-68 Hampstead Road, Auburn NSW 2144 (opposite Harvey Norman). We're open ${HOURS_TEXT}.\n\nIf you let us know what you need, we'll have it ready for you.` },
+  details: { label: 'Ask for details to quote', text: (c) => `Hi ${c.first},\n\nThanks for your enquiry${c.product ? ' about the ' + c.product : ''}. So we can give you an accurate quote, could you please let us know:\n\n- the sizes / lengths and quantity you need\n- colour (if applicable)\n- your suburb or postcode, if you'd like it delivered\n\nA photo or rough sketch of the job also helps.` },
+  call: { label: 'Will call you', text: (c) => `Hi ${c.first},\n\nThanks for getting in touch${c.product ? ' about the ' + c.product : ''}. We'll give you a call${c.phone ? ' on ' + c.phone : ''} shortly to go through it. If it's easier, you can also reach us on 1300 242 799.` },
+};
 function replyLink(r, typed = '') {
   const to = r.reply_to || r.email;
   const subject = r.subject ? (/^re:/i.test(r.subject) ? r.subject : 'Re: ' + r.subject) : 'Your enquiry – Big Hands Building Supplies';
@@ -284,7 +293,8 @@ async function renderEnquiries({ quiet = false } = {}) {
         ${r.subject && r.source !== 'gumtree' ? `<p style="margin:0 0 4px"><strong>${esc(r.subject)}</strong></p>` : ''}
         <p style="white-space:pre-line;margin:0 0 10px">${esc(r.message)}</p>
         ${(msgs[r.id] || []).map((m) => `<div class="enq-msg ${m.direction}"><div class="muted" style="font-size:12px">${m.direction === 'out' ? `↩ ${m.kind === 'quote' ? 'Quote sent' : 'Reply sent'}${m.sent_by ? ' by ' + esc(m.sent_by) : ''}` : `✉ ${esc(r.name)} wrote`} · ${fmtWhen(m.created_at)}</div><div style="white-space:pre-line">${esc(m.body)}</div></div>`).join('')}
-        <div class="enq-reply"><textarea data-replybox="${r.id}" rows="3" maxlength="6000" placeholder="Write a reply to ${esc(String(r.name).split(' ')[0])}…"></textarea>
+        <div class="enq-reply"><select data-tpl="${r.id}" style="margin-bottom:6px;font-size:13px"><option value="">⚡ Quick reply…</option>${Object.entries(QUICK_REPLIES).map(([k, t]) => `<option value="${k}">${esc(t.label)}</option>`).join('')}</select>
+          <textarea data-replybox="${r.id}" rows="3" maxlength="6000" placeholder="Write a reply to ${esc(String(r.name).split(' ')[0])}…"></textarea>
           <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:6px">
             ${canSend ? `<button class="btn" style="padding:8px 14px;font-size:13px" data-send="${r.id}">Send reply</button>` : ''}
             <a class="btn ${canSend ? 'ghost' : ''}" style="padding:8px 14px;font-size:13px" href="${esc(replyLink(r))}" data-replied="${r.id}">↩ Reply in Outlook</a>
@@ -307,6 +317,16 @@ async function renderEnquiries({ quiet = false } = {}) {
       const r = rows.find((x) => x.id === +el.dataset.quote);
       const m = matchFor(r);
       openNewOrder({ name: r.name, phone: r.phone || '', email: r.source === 'gumtree' ? '' : r.email, notes: '', enquiry: r, search: m ? m.title : '' });
+    });
+    document.querySelectorAll('[data-tpl]').forEach((el) => el.onchange = () => {
+      const r = rows.find((x) => x.id === +el.dataset.tpl), t = QUICK_REPLIES[el.value]; if (!t) return;
+      const m = matchFor(r), pi = m && priceInfo(m);
+      const text = t.text({ first: String(r.name).split(' ')[0].replace(/[^\p{L}'-]/gu, '') || 'there', phone: r.phone || '',
+        product: m ? m.title : (r.product || ''), price: pi && !pi.onRequest ? (pi.from ? 'from ' : '') + money(pi.min) : '',
+        link: m ? `${location.origin}/product?handle=${encodeURIComponent(m.handle)}` : '' });
+      const box = document.querySelector(`[data-replybox="${r.id}"]`);
+      if (box.value.trim() && !confirm('Replace what you have typed with this quick reply?')) { el.value = ''; return; }
+      box.value = text; box.rows = Math.min(12, text.split('\n').length + 1); box.focus(); el.value = '';
     });
     document.querySelectorAll('[data-send]').forEach((el) => el.onclick = async () => {
       const r = rows.find((x) => x.id === +el.dataset.send), box = document.querySelector(`[data-replybox="${r.id}"]`);
