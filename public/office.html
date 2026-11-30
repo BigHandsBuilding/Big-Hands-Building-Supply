@@ -1127,7 +1127,7 @@ const aiClock = (t) => { const [h, m] = t.split(':').map(Number); return fmtCloc
 function aiDescribe(p) {
   const a = p.input;
   switch (p.name) {
-    case 'propose_promotion': return `<strong>New promotion:</strong> “${esc(a.name)}” — <strong>${a.percent}% off</strong> ${a.scope === 'all' ? 'everything' : a.scope === 'categories' ? 'categories: ' + esc(a.categories.join(', ')) : esc(a.handles.length) + ' product' + (a.handles.length === 1 ? '' : 's') + ': ' + esc(a.handles.join(', '))}<br>${aiDay(a.starts_on)} to ${a.ends_on ? aiDay(a.ends_on) : 'until stopped'}. Live on the website within a minute.`;
+    case 'propose_promotion': return `<strong>New promotion:</strong> “${esc(a.name)}” — <strong>${a.steps && a.steps.length ? [...a.steps].sort((x, y) => x.min - y.min).map((t) => `${t.min}+ ${esc(a.unit || 'items')} ${t.percent}% off`).join(', ') : a.percent + '% off'}</strong> ${a.scope === 'all' ? 'everything' : a.scope === 'categories' ? 'categories: ' + esc(a.categories.join(', ')) : esc(a.handles.length) + ' product' + (a.handles.length === 1 ? '' : 's') + ': ' + esc(a.handles.join(', '))}<br>${aiDay(a.starts_on)} to ${a.ends_on ? aiDay(a.ends_on) : 'until stopped'}. Live on the website within a minute.`;
     case 'propose_stop_promotion': return `<strong>Stop promotion:</strong> “${esc(a.name)}”`;
     case 'propose_delivery_booking': return `<strong>Delivery for #${esc(a.reference)}:</strong> ${aiDay(a.date)}${a.window_start ? ', ' + aiClock(a.window_start) + '–' + fmtClockMin(aiMin(a.window_start) + 120) : ' (no set time)'}`;
     case 'propose_order_status': return `<strong>Order #${esc(a.reference)}:</strong> set status to <strong>${esc(a.status)}</strong>`;
@@ -1144,7 +1144,11 @@ async function aiRun(p) {
   const ok = (msg) => ({ ok: true, msg });
   switch (p.name) {
     case 'propose_promotion': {
-      const row = { name: a.name, percent: a.percent, scope: a.scope, starts_on: a.starts_on, ends_on: a.ends_on || null, handles: a.scope === 'products' ? a.handles : [], categories: a.scope === 'categories' ? a.categories : [] };
+      const steps = (a.steps || []).filter((t) => t.min >= 1 && t.percent >= 1 && t.percent <= 90).sort((x, y) => x.min - y.min);
+      if (a.steps && a.steps.length && steps.length !== a.steps.length) throw new Error('One of the steps isn’t valid (quantity 1+, 1–90% off).');
+      const row = { name: a.name, percent: steps.length ? Math.max(...steps.map((t) => t.percent)) : a.percent, scope: a.scope, starts_on: a.starts_on, ends_on: a.ends_on || null,
+        handles: a.scope === 'products' ? a.handles : [], categories: a.scope === 'categories' ? a.categories : [],
+        qty_tiers: steps.length ? steps : null, unit_label: steps.length ? (a.unit || 'items') : null };
       const { error } = await sb.from('promotions').insert(row); if (error) throw error; return ok('Promotion saved');
     }
     case 'propose_stop_promotion': { const { error } = await sb.from('promotions').update({ active: false }).eq('id', a.promotion_id); if (error) throw error; return ok('Promotion stopped'); }
