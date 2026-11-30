@@ -421,7 +421,8 @@ async function sessionItems(s) {
   return listAll((p) => stripe.checkout.sessions.listLineItems(s.id, p), { limit: 100 }, 1000);
 }
 // Invoices replaced by an edited version (see /api/office/order/:id/replace) are hidden; the new one carries on.
-const isWebsiteInvoice = (inv) => inv.metadata && inv.metadata.source === 'website' && inv.status !== 'draft' && !inv.metadata.replaced_by;
+// metadata.hidden: test orders cleared from the system (Stripe never deletes finalised invoices, so they're tagged and skipped).
+const isWebsiteInvoice = (inv) => inv.metadata && inv.metadata.source === 'website' && inv.status !== 'draft' && !inv.metadata.replaced_by && !inv.metadata.hidden;
 function invoiceToOrder(inv) {
   const office = inv.metadata.channel === 'office';
   const method = { card: 'card', cash: 'cash', transfer: 'bank transfer' }[inv.metadata.paid_method];
