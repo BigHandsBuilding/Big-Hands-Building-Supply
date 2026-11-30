@@ -45,7 +45,8 @@ async function renderAccount() {
   document.getElementById('title').textContent = `G’day${p.full_name ? ', ' + p.full_name.split(' ')[0] : ''}`;
   document.getElementById('subtitle').textContent = p.email;
   const roleLinks = p.role === 'tradie' ? '<a class="btn" href="/tradie">Open the jobs board →</a>' :
-                    p.role === 'admin' ? '<a class="btn" href="/office">Open the office dashboard →</a>' : '';
+                    p.role === 'admin' ? '<a class="btn" href="/office">Open the office dashboard →</a>' :
+                    p.role === 'driver' ? '<a class="btn" href="/driver">Open today’s delivery run →</a>' : '';
   root.innerHTML = `
     ${roleLinks ? `<p>${roleLinks}</p>` : ''}
     <div class="tabs"><button data-tab="orders" class="active">My orders</button><button data-tab="jobs">Installer requests</button><button data-tab="details">My details</button></div>

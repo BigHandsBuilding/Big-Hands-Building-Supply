@@ -730,6 +730,80 @@ app.post('/api/office/quote-email', async (req, res) => {
   }
 });
 
+// ---------- Driver run sheet ----------
+// The delivery driver (role 'driver', or office staff) sees one day's deliveries in a sensible driving order:
+// what to load, where to go, who to call and what to collect. No prices or customer lists.
+async function roleOf(req, user) {
+  try { const rows = await sbAsUser(req, `profiles?id=eq.${encodeURIComponent(user.id)}&select=role`); return rows[0] && rows[0].role; } catch { return null; }
+}
+const POSTCODES = require('./data/postcodes.json');
+const sydneyDate = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Australia/Sydney' });
+function kmBetween(a, b) {
+  const R = 6371, rad = (d) => (d * Math.PI) / 180;
+  const h = Math.sin(rad(b.lat - a.lat) / 2) ** 2 + Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(rad(b.lng - a.lng) / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(h));
+}
+// Nearest-next-stop route from the warehouse. Stops whose postcode isn't known go last, in order of entry.
+function routeOrder(stops) {
+  const origin = delivery.rules.origin;
+  const known = stops.filter((s) => s.pos), unknown = stops.filter((s) => !s.pos);
+  const out = []; let at = origin;
+  while (known.length) {
+    let bi = 0; for (let i = 1; i < known.length; i++) if (kmBetween(at, known[i].pos) < kmBetween(at, known[bi].pos)) bi = i;
+    const [s] = known.splice(bi, 1); s.legKm = Math.round(kmBetween(at, s.pos) * delivery.rules.roadFactor); out.push(s); at = s.pos;
+  }
+  return [...out, ...unknown];
+}
+async function deskOrders() {
+  const sessions = await stripe.checkout.sessions.list({ status: 'complete', limit: 50, expand: ['data.line_items'] });
+  const orders = await Promise.all(sessions.data.map(async (s) => sessionToOrder(s, await sessionItems(s))));
+  const invoices = await stripe.invoices.list({ limit: 50 });
+  for (const inv of invoices.data) if (isWebsiteInvoice(inv)) orders.push(invoiceToOrder(await withAllLines(inv)));
+  return orders;
+}
+
+app.get('/api/driver/run', async (req, res) => {
+  const user = await currentUser(req);
+  if (!user) return res.status(401).json({ error: 'Please log in again.' });
+  const role = await roleOf(req, user);
+  if (!['driver', 'admin'].includes(role)) return res.status(403).json({ error: 'This page is for the delivery driver and office staff.' });
+  if (!stripe) return res.json({ date: sydneyDate(), stops: [], unscheduled: 0 });
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.date || '')) ? String(req.query.date) : sydneyDate();
+  try {
+    const orders = await deskOrders();
+    const ids = orders.map((o) => o.id);
+    const inList = encodeURIComponent(`(${ids.map((i) => `"${i}"`).join(',')})`);
+    const [statuses, edits] = ids.length ? await Promise.all([
+      sbAsUser(req, `order_status?order_id=in.${inList}&select=*`), sbAsUser(req, `order_edits?order_id=in.${inList}&select=*`)]) : [[], []];
+    const st = Object.fromEntries(statuses.map((r) => [r.order_id, r])), ed = Object.fromEntries(edits.map((r) => [r.order_id, r]));
+    let unscheduled = 0;
+    const stops = [];
+    for (const o0 of orders) {
+      const e = ed[o0.id], s = st[o0.id] || {};
+      const o = e ? { ...o0, items: e.items, fulfilment: e.fulfilment, address: e.address, notes: e.notes } : o0;
+      if (o.fulfilment !== 'delivery' || o.cancelled || s.status === 'cancelled') continue;
+      if (!s.delivery_date) { if (s.status !== 'delivered') unscheduled++; continue; }
+      if (s.delivery_date !== date) continue;
+      const pc = (String(o.address).match(/\b(\d{4})\b(?!.*\b\d{4}\b)/) || [])[1];
+      const place = pc && POSTCODES[pc];
+      const balance = e ? Math.round((Number(e.total) - Number(e.paid_total)) * 100) / 100 : 0;
+      const collect = !o.paid ? (e ? Number(e.total) : o.total) : (e && !e.settled && balance >= 0.01 ? balance : 0);
+      stops.push({
+        id: o.id, reference: o.reference, origin: o.origin,
+        name: o.customer.name || '', phone: o.customer.phone || '', address: o.address || '',
+        pos: place ? { lat: place.lat, lng: place.lng } : null,
+        items: (o.items || []).map((i) => ({ quantity: i.quantity, description: i.description, sku: i.sku || '' })),
+        notes: o.notes || '', collect: Math.round(collect * 100) / 100, payUrl: o.payUrl || null,
+        delivered: s.status === 'delivered', deliveredAt: s.delivered_at || null, driverNote: s.driver_note || '',
+      });
+    }
+    res.json({ date, stops: routeOrder(stops).map(({ pos, ...rest }) => rest), unscheduled, warehouse: delivery.rules.origin.label });
+  } catch (err) {
+    console.error('driver run error:', err.message);
+    res.status(500).json({ error: 'Could not load today’s deliveries: ' + err.message });
+  }
+});
+
 app.get('/api/order/:sessionId', async (req, res) => {
   if (!stripe) return res.status(503).json({ error: 'Stripe not configured' });
   try {

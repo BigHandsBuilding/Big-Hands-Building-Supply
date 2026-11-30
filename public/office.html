@@ -135,6 +135,7 @@ async function renderOrders({ quiet = false } = {}) {
         ${chip('active', 'To do')}${chip('pickup', 'Pick-ups')}${chip('delivery', 'Deliveries')}${chip('today', `Today’s deliveries (${todays.length})`)}${chip('done', 'Completed')}${chip('myob', `Not in MYOB yet (${orders.filter((o) => !o.cancelled && !inMyob(o)).length})`)}${chip('all', 'All')}
       </div>
       <button class="btn" id="print-today" ${todays.length ? '' : 'disabled'}>🖨 Print today’s deliveries (${todays.length})</button>
+      <a class="btn ghost" href="/driver" target="_blank" rel="noopener">🚚 Driver’s run sheet</a>
     </div>
     <div class="toolbar"><input id="o-search" type="search" placeholder="Search name, phone, email or order number…" value="${esc(orderQuery)}" style="flex:1;max-width:460px"><span class="muted">Updates automatically every minute</span><button class="btn ghost" id="new-order">+ Phone / counter order</button></div>
     ${unscheduled.length ? `<div class="alert">${unscheduled.length} delivery order${unscheduled.length === 1 ? '' : 's'} still need${unscheduled.length === 1 ? 's' : ''} a delivery date.</div>` : ''}
@@ -169,7 +170,9 @@ async function renderOrders({ quiet = false } = {}) {
           ? `<strong>🚚 Delivery</strong><br><span class="muted">${esc(o.address || 'Address not given')}</span><br><label class="muted" style="font-size:12px">Delivery date<br><input type="date" data-date="${o.id}" value="${esc(ddate(o) || '')}"></label>`
           : '<strong>🏬 Pick up</strong><br><span class="muted">Auburn store</span>'}</td>
         <td>${o.cancelled ? '<span class="status void">Cancelled</span>' : `<select data-status="${o.id}">${['new', 'packed', finalState, 'cancelled'].map((k) => `<option value="${k}" ${k === s ? 'selected' : ''}>${STATUS[k]}</option>`).join('')}</select>`}
-          ${statusById[o.id] && statusById[o.id].printed_at ? `<br><span class="muted" style="font-size:12px">Printed ${new Date(statusById[o.id].printed_at).toLocaleDateString('en-AU')}</span>` : ''}</td>
+          ${statusById[o.id] && statusById[o.id].printed_at ? `<br><span class="muted" style="font-size:12px">Printed ${new Date(statusById[o.id].printed_at).toLocaleDateString('en-AU')}</span>` : ''}
+          ${statusById[o.id] && statusById[o.id].delivered_at ? `<br><span class="muted" style="font-size:12px">🚚 Delivered ${new Date(statusById[o.id].delivered_at).toLocaleString('en-AU', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}</span>` : ''}
+          ${statusById[o.id] && statusById[o.id].driver_note && st(o) !== 'delivered' ? `<br><span class="error" style="font-size:12px">⚠ Driver: ${esc(statusById[o.id].driver_note)}</span>` : ''}</td>
         <td><button class="btn" style="padding:8px 12px;font-size:13px" data-print="${o.id}">🖨 Packing list</button>${o.cancelled ? '' : `<br><button class="btn ghost" style="padding:6px 12px;font-size:13px;margin-top:6px" data-edit="${o.id}">✏️ Edit order</button>
           <br><button class="btn ghost" style="padding:6px 12px;font-size:13px;margin-top:6px" data-myobcopy="${o.id}">📋 Copy for MYOB</button>
           <br><label class="muted" style="font-size:12px;display:inline-flex;gap:4px;align-items:center;margin-top:6px"><input type="checkbox" data-myob="${o.id}" ${inMyob(o) ? 'checked' : ''}> Entered in MYOB${inMyob(o) ? ` ${new Date(statusById[o.id].myob_entered_at).toLocaleDateString('en-AU')}` : ''}</label>`}</td></tr>`;
@@ -518,14 +521,15 @@ async function renderStaff() {
   if (error) { tab.innerHTML = `<p class="error">${esc(friendlyError(error))}</p>`; return; }
   const me = (s.user.email || '').toLowerCase();
   const byEmail = Object.fromEntries((profiles || []).map((p) => [p.email, p]));
-  const staff = roles.filter((r) => r.role === 'admin');
+  const staff = roles.filter((r) => r.role === 'admin' || r.role === 'driver');
   tab.innerHTML = `
     <form class="form" id="add-staff" style="max-width:640px">
-      <div class="full"><label for="s-email">Give a staff member an office login</label><input id="s-email" type="email" required placeholder="name@bighandsbuildingsupplies.com.au"></div>
+      <div><label for="s-email">Staff member’s email</label><input id="s-email" type="email" required placeholder="name@bighandsbuildingsupplies.com.au"></div>
+      <div><label for="s-role">Login type</label><select id="s-role"><option value="admin">Office (full dashboard)</option><option value="driver">Delivery driver (run sheet only)</option></select></div>
       <div class="full"><button class="btn">Add staff member</button> <span class="muted">They then click <strong>Create account</strong> at <a href="/account">/account</a> with this email (or log out and back in if they already have an account).</span></div>
     </form>
     <div class="table-scroll" style="margin-top:20px"><table class="admin"><thead><tr><th>Email</th><th>Name</th><th>Login</th><th></th></tr></thead><tbody>
-      ${staff.map((r) => { const p = byEmail[r.email]; return `<tr><td>${esc(r.email)}${r.email === me ? ' <span class="muted">(you)</span>' : ''}</td>
+      ${staff.map((r) => { const p = byEmail[r.email]; return `<tr><td>${esc(r.email)}${r.email === me ? ' <span class="muted">(you)</span>' : ''}<br><span class="muted" style="font-size:12px">${r.role === 'driver' ? '🚚 Driver — sees /driver only' : 'Office'}</span></td>
         <td>${p ? esc(p.full_name || '') + (p.phone ? '<br>' + esc(p.phone) : '') : ''}</td>
         <td>${p ? '<span class="status paid">Active</span>' : '<span class="status due">Not signed up yet</span>'}<br><span class="muted">Added ${new Date(r.added_at).toLocaleDateString('en-AU')}</span></td>
         <td>${r.email === me ? '<span class="muted">—</span>' : `<button class="remove" data-remove-staff="${esc(r.email)}">Remove</button>`}</td></tr>`; }).join('')}
@@ -534,17 +538,19 @@ async function renderStaff() {
   document.getElementById('add-staff').onsubmit = async (e) => {
     e.preventDefault();
     const email = document.getElementById('s-email').value.trim().toLowerCase();
+    const role = document.getElementById('s-role').value;
     const existing = roles.find((r) => r.email === email);
-    if (existing && existing.role === 'admin') return alert(`${email} already has an office login.`);
-    if (existing && existing.role === 'tradie' && !confirm(`${email} is currently a tradie. Make them office staff instead? They’ll lose the tradie jobs board.`)) return;
-    const { error } = await sb.from('staff_roles').upsert({ email, role: 'admin' });
+    if (existing && existing.role === role) return alert(`${email} already has that login.`);
+    if (existing && existing.role === 'tradie' && !confirm(`${email} is currently a tradie. Change their login? They’ll lose the tradie jobs board.`)) return;
+    if (existing && existing.role !== role && existing.role !== 'tradie' && !confirm(`Change ${email} to ${role === 'driver' ? 'a driver login' : 'an office login'}?`)) return;
+    const { error } = await sb.from('staff_roles').upsert({ email, role });
     if (error) return alert(friendlyError(error));
     toast('Staff member added'); renderStaff();
   };
   tab.querySelectorAll('[data-remove-staff]').forEach((b) => b.onclick = async () => {
     const email = b.dataset.removeStaff;
     if (email === me) return;
-    if (staff.length <= 1) return alert('There must be at least one office login.');
+    if ((roles.find((r) => r.email === email) || {}).role === 'admin' && staff.filter((r) => r.role === 'admin').length <= 1) return alert('There must be at least one office login.');
     if (!confirm(`Remove office access for ${email}? Their account becomes a normal customer account.`)) return;
     const { error } = await sb.from('staff_roles').delete().eq('email', email);
     if (error) alert(friendlyError(error)); renderStaff();

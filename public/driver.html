@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Delivery Run – Big Hands Building Supply</title>
+<meta name="robots" content="noindex">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Karla:wght@400;600&family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/styles.css"><script src="/app.js"></script><script src="/vendor/supabase.js"></script><script src="/auth.js"></script>
+<style>
+  .run-top{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px}
+  .run-top input[type=date]{padding:8px;font:inherit;border:1px solid var(--line);border-radius:4px}
+  .stop{border:1px solid var(--line);border-radius:8px;padding:14px;margin:0 0 14px;background:#fff}
+  .stop.done{opacity:.55}
+  .stop h2{margin:0 0 4px;font-size:19px;display:flex;gap:10px;align-items:baseline}
+  .stop .num{display:inline-flex;align-items:center;justify-content:center;min-width:30px;height:30px;border-radius:50%;background:var(--brand);color:#fff;font-size:15px}
+  .stop .addr{font-size:16px;margin:4px 0 10px}
+  .stop .acts{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:10px 0}
+  .stop .acts .btn{text-align:center;padding:12px 8px;font-size:15px}
+  .collect{background:#fdecea;color:#8a1c14;border:2px solid #d93025;border-radius:6px;padding:10px;font-weight:700;font-size:17px;margin:8px 0}
+  .paid{color:#1e7b34;font-weight:600;margin:8px 0}
+  .items{list-style:none;padding:0;margin:8px 0}
+  .items li{display:flex;gap:10px;align-items:flex-start;padding:8px 0;border-top:1px solid var(--line);font-size:15px}
+  .items input{width:22px;height:22px;flex:none;margin-top:1px}
+  .items .q{font-weight:700;min-width:34px}
+  .items .note{display:block;font-weight:700;color:#8a1c14}
+  .stop .notes{background:#fff8e1;border-radius:4px;padding:8px;margin:8px 0}
+  .stop .done-bar{display:flex;gap:8px;flex-wrap:wrap}
+  .stop .done-bar .btn{flex:1;padding:12px;font-size:15px}
+  footer.site,nav.main{display:none!important}
+  @media print{ header.site,footer.site,.run-top,.acts,.done-bar,.no-print{display:none!important} .stop{break-inside:avoid;opacity:1!important} }
+</style>
+</head><body>
+<div class="page-head no-print"><div class="wrap"><h1 style="margin:0">Delivery run</h1><p class="muted" style="margin:0" id="sub"></p></div></div>
+<section><div class="wrap" id="root" style="max-width:760px">Loading…</div></section>
+<script>
+const root = document.getElementById('root');
+const syd = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Australia/Sydney' }).format(new Date());
+let date = qs('date') || syd(), data = null;
+const tickKey = (id) => 'bh_loaded_' + id;
+const ticks = (id) => { try { return JSON.parse(localStorage.getItem(tickKey(id))) || []; } catch { return []; } };
+const setTicks = (id, t) => { try { localStorage.setItem(tickKey(id), JSON.stringify(t)); } catch {} };
+const splitNote = (d) => { const i = String(d).indexOf(' — NOTE: '); return i < 0 ? [String(d), ''] : [String(d).slice(0, i), String(d).slice(i + 9)]; };
+const mapsTo = (addr) => 'https://www.google.com/maps/dir/?api=1&travelmode=driving&destination=' + encodeURIComponent(addr);
+// Whole run in Google Maps (it takes up to 9 stops in between, so long runs are split into legs).
+function routeLinks(stops, warehouse) {
+  const addrs = stops.filter((s) => !s.delivered && s.address).map((s) => s.address), links = [];
+  let from = warehouse;
+  for (let i = 0; i < addrs.length; i += 10) {
+    const leg = addrs.slice(i, i + 10), dest = leg[leg.length - 1], mid = leg.slice(0, -1);
+    links.push('https://www.google.com/maps/dir/?api=1&travelmode=driving&origin=' + encodeURIComponent(from) + '&destination=' + encodeURIComponent(dest) + (mid.length ? '&waypoints=' + encodeURIComponent(mid.join('|')) : ''));
+    from = dest;
+  }
+  return links;
+}
+
+async function start() {
+  const s = await Auth.session();
+  if (!s) return renderLogin(root, { title: 'Driver login', intro: 'Log in to see today’s deliveries.', onDone: start });
+  load();
+}
+async function load(quiet) {
+  if (!quiet) root.innerHTML = 'Loading deliveries…';
+  try {
+    const s = await Auth.session();
+    const r = await fetch('/api/driver/run?date=' + date, { headers: { Authorization: 'Bearer ' + s.access_token } });
+    const d = await r.json(); if (!r.ok) throw new Error(d.error || 'Could not load deliveries');
+    data = d; draw();
+  } catch (e) { root.innerHTML = `<p class="error">${esc(e.message)}</p><p><button class="btn ghost" onclick="Auth.signOut()">Log out</button></p>`; }
+}
+function draw() {
+  const { stops, warehouse, unscheduled } = data, left = stops.filter((s) => !s.delivered);
+  const d = new Date(date + 'T00:00');
+  document.getElementById('sub').textContent = `${d.toLocaleDateString('en-AU', { weekday: 'long', day: 'numeric', month: 'long' })} · ${stops.length} deliver${stops.length === 1 ? 'y' : 'ies'}${stops.length ? ` · ${left.length} to go` : ''}`;
+  const collectTotal = left.reduce((n, s) => n + (s.collect || 0), 0);
+  const links = routeLinks(stops, warehouse);
+  root.innerHTML = `<div class="run-top">
+      <button class="btn ghost" data-day="-1">‹ Prev</button><input type="date" id="day" value="${date}"><button class="btn ghost" data-day="1">Next ›</button>
+      <button class="btn ghost" id="today">Today</button><button class="btn ghost" onclick="window.print()">🖨 Print run sheet</button></div>
+    ${links.length ? `<p class="no-print">${links.map((l, i) => `<a class="btn" href="${esc(l)}" target="_blank" rel="noopener">🗺 Open ${links.length > 1 ? 'leg ' + (i + 1) + ' of the ' : ''}route in Google Maps</a>`).join(' ')}</p>` : ''}
+    ${collectTotal > 0 ? `<div class="collect">💵 Collect ${money(collectTotal)} in total today (see each stop)</div>` : ''}
+    ${unscheduled ? `<p class="muted no-print">${unscheduled} delivery order${unscheduled === 1 ? ' has' : 's have'} no delivery date yet — the office sets dates on the order desk.</p>` : ''}
+    ${stops.map((s, i) => stopHtml(s, i)).join('') || '<p>No deliveries booked for this day.</p>'}
+    <p class="muted no-print" style="margin-top:24px">Stops are in driving order from the warehouse. Loaded ticks are saved on this phone. <a href="#" onclick="Auth.signOut();return false">Log out</a></p>`;
+  root.querySelectorAll('[data-day]').forEach((b) => b.onclick = () => { const x = new Date(date + 'T12:00'); x.setDate(x.getDate() + +b.dataset.day); go(x.toISOString().slice(0, 10)); });
+  root.querySelector('#day').onchange = (e) => go(e.target.value);
+  root.querySelector('#today').onclick = () => go(syd());
+  root.querySelectorAll('[data-tick]').forEach((c) => c.onchange = () => {
+    const [id, n] = c.dataset.tick.split('|'), t = new Set(ticks(id)); c.checked ? t.add(+n) : t.delete(+n); setTicks(id, [...t]);
+  });
+  root.querySelectorAll('[data-done]').forEach((b) => b.onclick = () => mark(b.dataset.done, true));
+  root.querySelectorAll('[data-undo]').forEach((b) => b.onclick = () => mark(b.dataset.undo, false));
+  root.querySelectorAll('[data-fail]').forEach((b) => b.onclick = () => {
+    const note = prompt('What happened? (e.g. nobody home, access blocked) — the office will see this'); if (note === null) return;
+    mark(b.dataset.fail, false, note || 'Could not deliver');
+  });
+}
+function stopHtml(s, i) {
+  const t = new Set(ticks(s.id));
+  return `<div class="stop ${s.delivered ? 'done' : ''}">
+    <h2><span class="num">${i + 1}</span><span>${esc(s.name || 'Customer')}</span><span class="muted" style="font-size:13px">#${esc(s.reference)}</span></h2>
+    <div class="addr">📍 ${esc(s.address || 'Address not given — call the customer')}${s.legKm ? ` <span class="muted" style="font-size:13px">· about ${s.legKm} km from the last stop</span>` : ''}</div>
+    <div class="acts">${s.address ? `<a class="btn" href="${esc(mapsTo(s.address))}" target="_blank" rel="noopener">🧭 Navigate</a>` : '<span></span>'}${s.phone ? `<a class="btn ghost" href="tel:${esc(s.phone.replace(/\s/g, ''))}">📞 Call ${esc(s.phone)}</a>` : '<span class="muted">No phone</span>'}</div>
+    ${s.collect > 0 ? `<div class="collect">💵 COLLECT ${money(s.collect)} — not paid yet</div>` : '<div class="paid">✔ Paid — nothing to collect</div>'}
+    ${s.notes ? `<div class="notes"><strong>Notes:</strong> ${esc(s.notes)}</div>` : ''}
+    <ul class="items">${s.items.map((it, n) => { const [d, note] = splitNote(it.description); return `<li><input type="checkbox" data-tick="${esc(s.id)}|${n}" ${t.has(n) ? 'checked' : ''} aria-label="Loaded"><span class="q">${it.quantity} ×</span><span>${esc(d)}${it.sku ? ` <span class="muted">(${esc(it.sku)})</span>` : ''}${note ? `<span class="note">Note: ${esc(note)}</span>` : ''}</span></li>`; }).join('')}</ul>
+    ${s.driverNote && !s.delivered ? `<p class="error" style="margin:6px 0">⚠ ${esc(s.driverNote)}</p>` : ''}
+    <div class="done-bar">${s.delivered
+      ? `<span class="paid" style="flex:2">✅ Delivered${s.deliveredAt ? ' ' + new Date(s.deliveredAt).toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit' }) : ''}</span><button class="btn ghost" data-undo="${esc(s.id)}">Undo</button>`
+      : `<button class="btn" data-done="${esc(s.id)}">✅ Delivered</button><button class="btn ghost" data-fail="${esc(s.id)}">Couldn’t deliver</button>`}</div>
+  </div>`;
+}
+async function mark(id, delivered, note) {
+  const { error } = await sb.rpc('driver_set_status', { p_order_id: id, p_delivered: delivered, p_note: note || null });
+  if (error) return alert(friendlyError(error));
+  toast(delivered ? 'Marked delivered — the office can see it' : note ? 'Saved — the office can see your note' : 'Undone');
+  load(true);
+}
+function go(d) { date = d; history.replaceState(null, '', '/driver' + (d === syd() ? '' : '?date=' + d)); load(); }
+setInterval(() => { if (document.visibilityState === 'visible' && data) load(true); }, 120000);
+start();
+</script>
+</body></html>
