@@ -250,17 +250,29 @@ async function renderEnquiries({ quiet = false } = {}) {
   const fmtWhen = (d) => `${fmtDate(d)} ${new Date(d).toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit' })}`;
   const chip = (f, label) => `<a href="#" class="chip ${enqFilter === f ? 'active' : ''}" data-f="${f}">${label}</a>`;
   const open = rows.filter((r) => ['new', 'in_progress', 'quoted'].includes(r.status));
+  // Who is the conversation waiting on? Last message in = waiting on us; last message out = waiting on the customer.
+  const daysSince = (d) => Math.floor((Date.now() - new Date(d)) / 864e5);
+  const waiting = (r) => {
+    if (!open.includes(r)) return null;
+    const last = (msgs[r.id] || []).slice(-1)[0];
+    if (!last || last.direction === 'in') { const d = daysSince(last ? last.created_at : r.created_at); return { on: 'us', days: d, act: d >= 1 }; }
+    const d = daysSince(last.created_at); return { on: 'customer', days: d, act: d >= 3 };
+  };
+  const needsAction = rows.filter((r) => { const w = waiting(r); return w && w.act; });
   const sources = [...new Set(rows.map((r) => r.source || 'website'))];
   const schip = (f, label) => `<a href="#" class="chip ${enqSource === f ? 'active' : ''}" data-s="${f}">${label}</a>`;
-  tab.innerHTML = `<div class="chips" id="e-filter">${chip('open', `Open (${open.length})`)}${chip('new', 'New')}${chip('done', 'Won / closed')}${chip('all', 'All')}</div>
+  tab.innerHTML = `<div class="chips" id="e-filter">${chip('action', `Needs action (${needsAction.length})`)}${chip('open', `Open (${open.length})`)}${chip('new', 'New')}${chip('done', 'Won / closed')}${chip('all', 'All')}</div>
     ${sources.length > 1 ? `<div class="chips" id="e-source">${schip('', 'Every source')}${sources.map((x) => schip(x, (SOURCE[x] || ['', x]).join(' '))).join('')}</div>` : ''}<div id="e-list"></div>
     <p class="muted">Enquiries from the website’s Contact page, plus emails and Gumtree messages to info@ (brought in automatically several times a day). Click <strong>Reply</strong> to answer by email (Gumtree replies reach the buyer through Gumtree), then update the status so everyone can see where it’s up to.</p>`;
   const draw = () => {
     const list = rows.filter((r) => (!enqSource || (r.source || 'website') === enqSource) &&
-      (enqFilter === 'all' || (enqFilter === 'open' ? open.includes(r) : enqFilter === 'new' ? r.status === 'new' : ['won', 'closed'].includes(r.status))));
+      (enqFilter === 'all' || (enqFilter === 'action' ? needsAction.includes(r) : enqFilter === 'open' ? open.includes(r) : enqFilter === 'new' ? r.status === 'new' : ['won', 'closed'].includes(r.status))));
     document.getElementById('e-list').innerHTML = list.map((r) => `
       <div class="list-card"${r.status === 'new' ? ' style="border-left:4px solid #f2a900"' : ''}>
-        <h3>${esc(r.name)} <span class="muted" style="font-size:13px;font-weight:600">${(SOURCE[r.source] || SOURCE.website).join(' ')}</span> <span class="status ${r.status === 'new' ? 'due' : r.status === 'won' ? 'paid' : r.status === 'closed' ? 'closed' : 'open'}">${ENQ[r.status]}</span></h3>
+        <h3>${esc(r.name)} <span class="muted" style="font-size:13px;font-weight:600">${(SOURCE[r.source] || SOURCE.website).join(' ')}</span> <span class="status ${r.status === 'new' ? 'due' : r.status === 'won' ? 'paid' : r.status === 'closed' ? 'closed' : 'open'}">${ENQ[r.status]}</span>
+          ${(() => { const w = waiting(r); if (!w) return '';
+            const t = w.on === 'us' ? (w.days < 1 ? 'Waiting on us' : `Waiting on us ${w.days} day${w.days === 1 ? '' : 's'}`) : (w.days < 3 ? 'Waiting on customer' : `No reply for ${w.days} days – follow up`);
+            return `<span class="wait ${w.act ? 'act' : ''}">${t}</span>`; })()}</h3>
         <div class="meta"><span>${fmtDate(r.created_at)} ${new Date(r.created_at).toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit' })}</span>
           ${r.phone ? `<span>📞 <a href="tel:${esc(r.phone)}">${esc(r.phone)}</a></span>` : ''}${r.source === 'gumtree' ? '<span>✉ via Gumtree</span>' : `<span>✉ <a href="${esc(replyLink(r))}">${esc(r.email)}</a></span>`}
           ${r.suburb ? `<span>📍 ${esc(r.suburb)}</span>` : ''}${r.service ? `<span>🏷 ${esc(r.service)}</span>` : ''}</div>

@@ -327,3 +327,5 @@ table.admin td { padding: 8px; border-bottom: 1px solid var(--line); vertical-al
 .also-need img{width:48px;height:48px;object-fit:cover;border-radius:4px;background:var(--line)}
 .also-need a span:nth-child(2){font-weight:600}
 .also-need a:hover span:nth-child(2){color:var(--brand)}
+.wait{font-size:12px;font-weight:600;padding:2px 8px;border-radius:10px;background:#eef1f4;color:#555;vertical-align:middle}
+.wait.act{background:#fdecea;color:#b3261e}
