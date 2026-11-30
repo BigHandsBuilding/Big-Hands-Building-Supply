@@ -61,6 +61,25 @@
   <p style="text-align:center;margin-top:28px"><a class="btn ghost" href="/shop">View all products</a></p>
 </div></section>
 
+<section id="home-projects" hidden><div class="wrap">
+  <div class="section-title"><h2>Recent projects</h2></div>
+  <div class="gallery-grid" id="home-pjs"></div>
+  <p style="text-align:center;margin-top:18px"><a class="btn ghost" href="/projects">See all projects →</a></p>
+</div></section>
+<script>
+// Real jobs built with Big Hands materials (from the Projects page).
+(async () => {
+  try {
+    const r = await fetch('https://aynhkquiqziiyzpadqme.supabase.co/rest/v1/gallery_photos?select=path,caption,category&published=eq.true&order=sort.asc&limit=4',
+      { headers: { apikey: 'sb_publishable__WDdYGSR175rQKCWMEkbsQ_20hH5azp' } });
+    const list = r.ok ? await r.json() : [];
+    if (!list.length) return;
+    const url = (path) => path.startsWith('/') ? path : 'https://aynhkquiqziiyzpadqme.supabase.co/storage/v1/object/public/gallery/' + path.split('/').map(encodeURIComponent).join('/');
+    document.getElementById('home-pjs').innerHTML = list.map((x) => `<figure><a href="/projects?cat=${encodeURIComponent(x.category)}"><img src="${esc(url(x.path))}" alt="${esc(x.caption || x.category)}" loading="lazy"></a><figcaption>${esc(x.caption || x.category)}</figcaption></figure>`).join('');
+    document.getElementById('home-projects').hidden = false;
+  } catch { /* optional extra */ }
+})();
+</script>
 <section class="cta"><div class="wrap">
   <h2>We Can Help!</h2>
   <p>A tradie or looking to DIY? Talk to our team about your next project.</p>
