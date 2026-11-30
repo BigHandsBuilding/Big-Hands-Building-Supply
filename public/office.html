@@ -34,6 +34,7 @@ async function start() {
   });
   renderOrders();
   updateBadges();
+  setupAssistant();
   refreshDeliveryBadge(); setInterval(() => { if (!document.hidden && currentTab !== 'deliveries') refreshDeliveryBadge(); }, 600000);
   // Check for new orders and enquiries every minute (skipped while someone is typing or choosing).
   setInterval(() => {
@@ -1028,6 +1029,149 @@ async function renderDriverPay(host) {
   };
 }
 
+/* ================= Office assistant (chat) ================= */
+// Staff describe what they want in plain words. The assistant looks things up itself; any change comes back as a
+// card that a staff member confirms (or a pre-filled form they save) — nothing changes without a click here.
+let aiMessages = [], aiBusy = false, aiEnabled = null, aiLog = [];
+const AI_EXAMPLES = ['What deliveries are on tomorrow?', '10% off all decking until 24 December', 'Move BH-1004’s delivery to Friday 9am',
+  'New phone order for Sam 0412 345 678: 6 x twinwall 3.6m opal, pick up', 'Which orders aren’t paid yet?'];
+function setupAssistant() {
+  if (document.getElementById('ai-btn')) return;
+  const css = document.createElement('style');
+  css.textContent = `#ai-btn{position:fixed;right:18px;bottom:18px;z-index:900;border-radius:28px;padding:12px 18px;box-shadow:0 4px 14px rgba(0,0,0,.2)}
+    #ai-panel{position:fixed;right:18px;bottom:76px;z-index:901;width:400px;max-width:calc(100vw - 24px);height:560px;max-height:calc(100vh - 100px);background:#fff;border:1px solid var(--line);border-radius:10px;box-shadow:0 8px 30px rgba(0,0,0,.25);display:flex;flex-direction:column}
+    #ai-panel header{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid var(--line)}
+    #ai-log{flex:1;overflow:auto;padding:10px 12px;font-size:14px}
+    .ai-you{background:#eef6fb;border-radius:8px;padding:8px 10px;margin:6px 0 6px 40px}
+    .ai-bot{background:#f6f6f6;border-radius:8px;padding:8px 10px;margin:6px 40px 6px 0}
+    .ai-card{border:2px solid #e9b949;background:#fff8e1;border-radius:8px;padding:10px;margin:8px 0}
+    .ai-card.done{border-color:#9fd3a9;background:#eaf6ec}.ai-card.skip{opacity:.6}
+    .ai-card .btn{padding:6px 12px;font-size:13px}
+    #ai-form{display:flex;gap:6px;padding:10px;border-top:1px solid var(--line)}
+    #ai-form textarea{flex:1;resize:none;font:inherit;padding:8px;border:1px solid var(--line);border-radius:6px}
+    @media (max-width:520px){#ai-panel{right:6px;left:6px;width:auto;bottom:70px;height:calc(100vh - 90px)}}`;
+  document.head.appendChild(css);
+  const btn = document.createElement('button');
+  btn.id = 'ai-btn'; btn.className = 'btn'; btn.textContent = '✨ Ask the assistant';
+  document.body.appendChild(btn);
+  btn.onclick = () => { const p = document.getElementById('ai-panel'); if (p) { p.hidden = !p.hidden; if (!p.hidden) p.querySelector('textarea').focus(); } else openAssistant(); };
+}
+async function openAssistant() {
+  const panel = document.createElement('div');
+  panel.id = 'ai-panel';
+  panel.innerHTML = `<header><strong style="flex:1">✨ Office assistant</strong><button class="remove" id="ai-new">New chat</button><button class="remove" id="ai-close" aria-label="Close">✕</button></header>
+    <div id="ai-log"></div>
+    <form id="ai-form"><textarea id="ai-input" rows="2" maxlength="2000" placeholder="e.g. 10% off decking until Christmas"></textarea><button class="btn" id="ai-send">Send</button></form>`;
+  document.body.appendChild(panel);
+  panel.querySelector('#ai-close').onclick = () => { panel.hidden = true; };
+  panel.querySelector('#ai-new').onclick = () => { if (aiBusy) return; aiMessages = []; aiLog = []; drawAi(); };
+  const input = panel.querySelector('#ai-input');
+  input.onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); panel.querySelector('#ai-form').requestSubmit(); } };
+  panel.querySelector('#ai-form').onsubmit = (e) => { e.preventDefault(); const t = input.value.trim(); if (!t || aiBusy) return; input.value = ''; aiSend(t); };
+  if (aiEnabled === null) {
+    try { const s = await Auth.session(); const r = await fetch('/api/office/assistant', { headers: { Authorization: 'Bearer ' + s.access_token } }); aiEnabled = r.ok && (await r.json()).enabled; } catch { aiEnabled = false; }
+  }
+  drawAi(); input.focus();
+}
+const aiText = (t) => esc(t).replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>').replace(/\n/g, '<br>');
+function drawAi() {
+  const log = document.getElementById('ai-log'); if (!log) return;
+  if (!aiEnabled) {
+    log.innerHTML = `<div class="ai-bot">The assistant isn’t switched on yet. It runs on Claude, which is billed per message by Anthropic. To switch it on, the owner creates an API key at console.anthropic.com and adds it in Vercel as <strong>ANTHROPIC_API_KEY</strong>.</div>`;
+    document.getElementById('ai-send').disabled = true; return;
+  }
+  document.getElementById('ai-send').disabled = aiBusy;
+  log.innerHTML = (aiLog.length ? '' : `<div class="ai-bot">Hi! Tell me what you need — I can look up orders, deliveries, enquiries and products, and prepare changes for you to confirm. Nothing changes until you press Confirm.<div style="margin-top:8px">${AI_EXAMPLES.map((x) => `<a href="#" class="chip" data-aiex="${esc(x)}" style="display:inline-block;margin:2px">${esc(x)}</a>`).join('')}</div></div>`)
+    + aiLog.map((m, i) => m.who === 'you' ? `<div class="ai-you">${aiText(m.text)}</div>` : m.who === 'bot' ? `<div class="ai-bot">${aiText(m.text)}</div>`
+      : `<div class="ai-card ${m.state === 'done' ? 'done' : m.state === 'skip' ? 'skip' : ''}">${m.html}
+          ${m.state === 'ask' ? `<p style="margin:8px 0 0"><button class="btn" data-aiok="${i}">${m.open ? 'Open the form' : 'Confirm'}</button> <button class="btn ghost" data-aino="${i}">Don’t do it</button></p>`
+            : `<p class="muted" style="margin:6px 0 0;font-size:13px">${m.state === 'done' ? '✅ ' + esc(m.result || 'Done') : m.state === 'skip' ? 'Skipped' : 'Working…'}</p>`}</div>`).join('')
+    + (aiBusy ? '<div class="ai-bot muted">Thinking…</div>' : '');
+  log.scrollTop = log.scrollHeight;
+  log.querySelectorAll('[data-aiex]').forEach((a) => a.onclick = (e) => { e.preventDefault(); aiSend(a.dataset.aiex); });
+  log.querySelectorAll('[data-aiok]').forEach((b) => b.onclick = () => aiDecide(+b.dataset.aiok, true));
+  log.querySelectorAll('[data-aino]').forEach((b) => b.onclick = () => aiDecide(+b.dataset.aino, false));
+}
+async function aiPost() {
+  aiBusy = true; drawAi();
+  try {
+    const s = await Auth.session();
+    const r = await fetch('/api/office/assistant', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + s.access_token }, body: JSON.stringify({ messages: aiMessages }) });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) { aiLog.push({ who: 'bot', text: '⚠ ' + (d.error || 'Something went wrong.') }); aiMessages = aiMessages.slice(0, aiMessages.length); return; }
+    aiMessages = d.messages;
+    if (d.reply) aiLog.push({ who: 'bot', text: d.reply });
+    if (d.pending) {
+      const said = d.messages[d.messages.length - 1].content.filter((b) => b.type === 'text').map((b) => b.text).join('\n').trim();
+      if (said) aiLog.push({ who: 'bot', text: said });
+      const group = { toolResults: d.pending.toolResults, waiting: d.pending.proposals.length, results: [] };
+      for (const p of d.pending.proposals) aiLog.push({ who: 'card', p, group, state: 'ask', open: /^open_/.test(p.name), html: aiDescribe(p) });
+    }
+  } catch (e) { aiLog.push({ who: 'bot', text: '⚠ ' + friendlyError(e) }); }
+  finally { aiBusy = false; drawAi(); }
+}
+function aiSend(text) { aiLog.push({ who: 'you', text }); aiMessages.push({ role: 'user', content: text }); aiPost(); }
+const aiDay = (d) => d ? new Date(d + 'T00:00').toLocaleDateString('en-AU', { weekday: 'short', day: 'numeric', month: 'short' }) : '';
+const aiClock = (t) => { const [h, m] = t.split(':').map(Number); return fmtClockMin(h * 60 + m); };
+function aiDescribe(p) {
+  const a = p.input;
+  switch (p.name) {
+    case 'propose_promotion': return `<strong>New promotion:</strong> “${esc(a.name)}” — <strong>${a.percent}% off</strong> ${a.scope === 'all' ? 'everything' : a.scope === 'categories' ? 'categories: ' + esc(a.categories.join(', ')) : esc(a.handles.length) + ' product' + (a.handles.length === 1 ? '' : 's') + ': ' + esc(a.handles.join(', '))}<br>${aiDay(a.starts_on)} to ${a.ends_on ? aiDay(a.ends_on) : 'until stopped'}. Live on the website within a minute.`;
+    case 'propose_stop_promotion': return `<strong>Stop promotion:</strong> “${esc(a.name)}”`;
+    case 'propose_delivery_booking': return `<strong>Delivery for #${esc(a.reference)}:</strong> ${aiDay(a.date)}${a.window_start ? ', ' + aiClock(a.window_start) + '–' + fmtClockMin(aiMin(a.window_start) + 120) : ' (no set time)'}`;
+    case 'propose_order_status': return `<strong>Order #${esc(a.reference)}:</strong> set status to <strong>${esc(a.status)}</strong>`;
+    case 'propose_order_note': return `<strong>Staff note on #${esc(a.reference)}:</strong> “${esc(a.note)}”`;
+    case 'propose_enquiry_status': return `<strong>Enquiry from ${esc(a.name)}:</strong> set to <strong>${esc(a.status.replace('_', ' '))}</strong>`;
+    case 'open_new_order': return `<strong>New ${a.fulfilment === 'delivery' ? 'delivery' : 'pick-up'} order for ${esc(a.customer_name || 'customer')}</strong> — ${a.items.length} line${a.items.length === 1 ? '' : 's'}:<br>${a.items.map((i) => `${i.qty} × ${esc(i.description)}`).join('<br>')}<br><span class="muted">Opens the order form filled in — check it and press Create order.</span>`;
+    case 'open_order_editor': return `<strong>Edit order #${esc(a.reference)}:</strong> ${esc(a.summary)}<br><span class="muted">Opens the order editor with the change made — check it and press Save changes.</span>`;
+    default: return esc(p.name);
+  }
+}
+const aiMin = (t) => { const m = String(t).match(/^(\d{1,2}):(\d{2})/); return m ? +m[1] * 60 + +m[2] : null; };
+async function aiRun(p) {
+  const a = p.input;
+  const ok = (msg) => ({ ok: true, msg });
+  switch (p.name) {
+    case 'propose_promotion': {
+      const row = { name: a.name, percent: a.percent, scope: a.scope, starts_on: a.starts_on, ends_on: a.ends_on || null, handles: a.scope === 'products' ? a.handles : [], categories: a.scope === 'categories' ? a.categories : [] };
+      const { error } = await sb.from('promotions').insert(row); if (error) throw error; return ok('Promotion saved');
+    }
+    case 'propose_stop_promotion': { const { error } = await sb.from('promotions').update({ active: false }).eq('id', a.promotion_id); if (error) throw error; return ok('Promotion stopped'); }
+    case 'propose_delivery_booking': {
+      const t = a.window_start ? aiMin(a.window_start) : null;
+      const err = await saveSched(a.order_id, { delivery_date: a.date, delivery_window_start: t == null ? null : hhmmOf(t), delivery_window_end: t == null ? null : hhmmOf(t + 120), notice_sent_at: null });
+      if (err) throw new Error(err); return ok('Delivery booked');
+    }
+    case 'propose_order_status': { const err = await saveSched(a.order_id, { status: a.status }); if (err) throw new Error(err); return ok('Status changed'); }
+    case 'propose_order_note': { const err = await saveSched(a.order_id, { staff_note: a.note }); if (err) throw new Error(err); return ok('Note saved'); }
+    case 'propose_enquiry_status': { const { error } = await sb.from('enquiries').update({ status: a.status, updated_at: new Date().toISOString() }).eq('id', a.enquiry_id); if (error) throw error; return ok('Enquiry updated'); }
+    case 'open_new_order':
+      openNewOrder({ name: a.customer_name, phone: a.phone, email: a.email, notes: a.notes, ai: { items: a.items, fulfilment: a.fulfilment, street: a.street, suburb: a.suburb, postcode: a.postcode, delivery_date: a.delivery_date } });
+      return ok('Form opened — not created until you press Create order');
+    case 'open_order_editor': {
+      let o = orders.find((x) => x.id === a.order_id);
+      if (!o) { const list = await getOrdersCached(); o = list.find((x) => x.id === a.order_id); if (o && editsById[o.id]) o = applyEdit(o); }
+      if (!o) throw new Error('Couldn’t find that order on the order desk.');
+      openNewOrder({ edit: o, ai: { items: a.items, summary: a.summary } });
+      return ok('Editor opened — not saved until you press Save changes');
+    }
+  }
+  throw new Error('Unknown action');
+}
+async function aiDecide(i, yes) {
+  const m = aiLog[i]; if (!m || m.state !== 'ask') return;
+  m.state = 'working'; drawAi();
+  let content;
+  if (!yes) { m.state = 'skip'; content = 'The staff member chose not to do this.'; }
+  else {
+    try { const r = await aiRun(m.p); m.state = 'done'; m.result = r.msg; content = m.open ? r.msg + '. The staff member will check and save it themselves.' : 'Done — ' + r.msg + '.'; if (currentTab === 'orders') renderOrders({ quiet: true }); }
+    catch (e) { m.state = 'skip'; m.result = ''; content = 'Failed: ' + friendlyError(e); aiLog.push({ who: 'bot', text: '⚠ That didn’t work: ' + friendlyError(e) }); }
+  }
+  m.group.results.push({ type: 'tool_result', tool_use_id: m.p.id, content });
+  drawAi();
+  if (--m.group.waiting === 0) { aiMessages.push({ role: 'user', content: [...m.group.toolResults, ...m.group.results] }); aiPost(); }
+}
+
 /* ================= Promotions ================= */
 const fmtDay = (d) => d ? new Date(d + 'T00:00').toLocaleDateString('en-AU', { day: 'numeric', month: 'short', year: 'numeric' }) : '';
 const sydToday = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Australia/Sydney' }).format(new Date());
@@ -1590,6 +1734,22 @@ async function openNewOrder(prefill = {}) {
       drawLines(); $('#no-search').select();
     });
   };
+  // Pre-filled by the office assistant: items (and for a new order, delivery details) for staff to check and save.
+  if (prefill.ai) {
+    const a = prefill.ai;
+    if (a.items && a.items.length) {
+      lines.length = 0;
+      for (const it of a.items) {
+        const hit = it.variant_id && index.find((x) => String(x.variantId) === String(it.variant_id));
+        lines.push(hit ? { variantId: hit.variantId, description: hit.label, price: it.price > 0 ? it.price : hit.price, base: hit.regular, promo: hit.promo, tiers: hit.tiers, qty: it.qty, note: it.note || '', manual: it.price > 0 }
+          : { description: it.description, price: it.price > 0 ? it.price : '', qty: it.qty, note: it.note || '', manual: true, isDelivery: /^Delivery( \([^)]*\))? – /.test(it.description || '') });
+      }
+    }
+    if (a.fulfilment) { const r = bg.querySelector(`[name=no-ful][value=${a.fulfilment === 'delivery' ? 'delivery' : 'pickup'}]`); r.checked = true; if (r.onchange) r.onchange(); }
+    for (const [k, id] of [['street', '#no-address'], ['postcode', '#no-postcode'], ['suburb', '#no-suburb'], ['delivery_date', '#no-date']])
+      if (a[k] && $(id)) { $(id).value = a[k]; $(id).dispatchEvent(new Event('input')); $(id).dispatchEvent(new Event('change')); }
+    const info = $('#no-editinfo'); info.innerHTML = `✨ <strong>Filled in by the assistant</strong>${a.summary ? ': ' + esc(a.summary) : ''}. Check everything, then ${editing ? 'press Save changes' : 'press Create order'}.${info.hidden ? '' : '<br>' + info.innerHTML}`; info.hidden = false;
+  }
   drawLines();
   if (prefill.search) { $('#no-search').value = prefill.search; $('#no-search').oninput(); }
 
