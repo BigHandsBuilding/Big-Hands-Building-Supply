@@ -203,4 +203,4 @@ function searchProducts(products, query) {
 }
 
 // Browser-tab icon on every page (the Big Hands logo).
-if (!document.querySelector("link[rel~=icon]")) { const l = document.createElement("link"); l.rel = "icon"; l.type = "image/png"; l.href = "/img/icon-192.png"; document.head.appendChild(l); }
+if (!document.querySelector("link[rel~=icon]")) { const l = document.createElement("link"); l.rel = "icon"; l.type = "image/png"; l.href = "/img/favicon-64.png"; document.head.appendChild(l); }
