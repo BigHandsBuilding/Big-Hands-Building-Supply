@@ -859,7 +859,8 @@ app.get('/api/driver/pack', async (req, res) => {
       const date = s.delivery_date || null;
       if (o.fulfilment === 'delivery' && date && date > tomorrow) continue;
       list.push({ id: o.id, reference: o.reference, origin: o.origin, name: o.customer.name || '', fulfilment: o.fulfilment,
-        deliveryDate: date, suburb: (String(o.address).split(',').slice(-1)[0] || '').trim(), notes: o.notes || '', created: o.created,
+        deliveryDate: date, suburb: (String(o.address).split(',').slice(-1)[0] || '').trim(),
+        window: s.delivery_window_start && s.delivery_window_end ? windowText(toMin(s.delivery_window_start), toMin(s.delivery_window_end)) : '', notes: o.notes || '', created: o.created,
         items: (o.items || []).map((i) => ({ quantity: i.quantity, description: i.description, sku: i.sku || '' })),
         packedItems: s.packed_items || [], packed: !!s.packed_at || s.status === 'packed', packedBy: s.packed_by || '', packingNote: s.packing_note || '' });
     }
@@ -910,6 +911,7 @@ app.get('/api/driver/run', async (req, res) => {
         pos: place ? { lat: place.lat, lng: place.lng } : null,
         items: (o.items || []).map((i) => ({ quantity: i.quantity, description: i.description, sku: i.sku || '' })),
         notes: o.notes || '',
+        ...(s.delivery_window_start && s.delivery_window_end ? { startsAt: sydIso(date, toMin(s.delivery_window_start)), window: windowText(toMin(s.delivery_window_start), toMin(s.delivery_window_end)) } : {}),
         delivered: s.status === 'delivered', deliveredAt: s.delivered_at || null, driverNote: s.driver_note || '', photo: !!s.pod_path,
         tripStartedAt: s.trip_started_at || null, tripReturnedAt: s.trip_returned_at || null, tripPrevStartedAt: s.trip_prev_started_at || null, signoff: s.signoff || null, signedAt: s.signed_at || null,
         packedItems: s.packed_items || [], packed: !!s.packed_at || ['packed', 'delivered'].includes(s.status), packedBy: s.packed_by || '', packingNote: s.packing_note || '',
@@ -926,6 +928,147 @@ app.get('/api/driver/run', async (req, res) => {
   } catch (err) {
     console.error('driver run error:', err.message);
     res.status(500).json({ error: 'Could not load today’s deliveries: ' + err.message });
+  }
+});
+
+// ---------- Delivery schedule (office): website orders and calendar bookings in one place, with time planning ----------
+// Each delivery is a round trip from Auburn (the driver comes back to pack the next one), so a trip takes
+// drive there + unload + drive back + load. These are estimates; real trip times are recorded by the driver app.
+const PLAN = { kmh: 35, unloadMin: 30, loadMin: 15, defaultTripMin: 90, ...(delivery.rules.planning || {}) };
+const hhmm = (min) => `${String(Math.floor(min / 60)).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`;
+const toMin = (t) => { const m = String(t || '').match(/^(\d{1,2}):(\d{2})/); return m ? +m[1] * 60 + +m[2] : null; };
+const fmtClock = (min) => { const h = Math.floor(min / 60), m = min % 60; return `${h % 12 || 12}${m ? ':' + String(m).padStart(2, '0') : ''}${h < 12 ? 'am' : 'pm'}`; };
+const windowText = (a, b) => `${fmtClock(a)}–${fmtClock(b)}`;
+// Sydney wall-clock date + time -> ISO timestamp (handles daylight saving).
+function sydIso(day, min) {
+  for (const off of ['+11:00', '+10:00']) {
+    const iso = new Date(`${day}T${hhmm(min)}:00${off}`).toISOString();
+    if (sydDay(iso) === day && toMin(new Date(iso).toLocaleTimeString('en-GB', { timeZone: 'Australia/Sydney', hour12: false })) === min) return iso;
+  }
+  return new Date(`${day}T${hhmm(min)}:00+10:00`).toISOString();
+}
+function dayHours(day) {
+  const dow = new Date(day + 'T12:00:00Z').getUTCDay();
+  return dow === 0 ? null : dow === 6 ? { open: 7 * 60 + 30, close: 13 * 60 + 30 } : { open: 7 * 60, close: 16 * 60 + 30 };
+}
+function postcodeFor(address, suburb) {
+  const pc = (String(address || '').match(/\b(\d{4})\b(?!.*\b\d{4}\b)/) || [])[1];
+  if (pc && POSTCODES[pc]) return pc;
+  const words = String(suburb || address || '').toLowerCase().replace(/[^a-z' ]/g, ' ').split(/\s+/).filter(Boolean);
+  for (let n = words.length; n > 0; n--) { const hit = SUBURB_POS[words.slice(0, n).join(' ')]; if (hit) return hit.pc; }
+  return null;
+}
+function tripEstimate(km) {
+  if (km == null) return { driveMin: null, tripMin: PLAN.defaultTripMin };
+  const driveMin = Math.round(km / PLAN.kmh * 60);
+  return { driveMin, tripMin: 2 * driveMin + PLAN.unloadMin + PLAN.loadMin };
+}
+// Fits deliveries without a time into the gaps between booked ones. Booked trips leave so they arrive at the window start.
+function planDay(day, stops) {
+  const hours = dayHours(day) || { open: 7 * 60, close: 16 * 60 + 30 };
+  const busy = [];
+  // Booked trips: leave so as to arrive at the start of the window. Two booked trips that overlap can't both be done
+  // (the driver comes back to Auburn between deliveries), so they're flagged.
+  const fixed = stops.filter((s) => s.window && !s.delivered).map((s) => { const depart = Math.max(hours.open, s.window.start - (s.driveMin ?? 30)); return { s, a: depart, b: depart + s.tripMin }; }).sort((x, y) => x.a - y.a);
+  for (let i = 0; i < fixed.length; i++) {
+    busy.push([fixed[i].a, fixed[i].b]);
+    if (fixed[i].b > hours.close + 15) fixed[i].s.late = true;
+    for (let j = i + 1; j < fixed.length; j++) if (fixed[j].a < fixed[i].b - 10) {
+      fixed[j].s.clash = `The driver is probably still out on ${fixed[i].s.kind === 'order' ? '#' + fixed[i].s.reference : fixed[i].s.reference} (back about ${fmtClock(Math.round(fixed[i].b / 5) * 5)})`;
+    }
+  }
+  const free = stops.filter((s) => !s.window && !s.delivered).sort((a, b) => (a.km ?? 99) - (b.km ?? 99));
+  for (const s of free) {
+    busy.sort((a, b) => a[0] - b[0]);
+    let t = hours.open, placed = null;
+    for (const [a, b] of [...busy, [hours.close, hours.close]]) {
+      if (a - t >= s.tripMin && t + s.tripMin <= hours.close) { placed = t; break; }
+      t = Math.max(t, b);
+    }
+    if (placed == null) { s.suggestion = { fits: false }; continue; }
+    busy.push([placed, placed + s.tripMin]);
+    const arrive = placed + (s.driveMin ?? 30), start = Math.floor(arrive / 30) * 30;
+    s.suggestion = { fits: true, depart: fmtClock(placed), start: hhmm(start), end: hhmm(start + 120), text: windowText(start, start + 120) };
+  }
+  const usedMin = busy.reduce((n, [a, b]) => n + (b - a), 0);
+  return { open: fmtClock(hours.open), close: fmtClock(hours.close), closed: !dayHours(day), usedMin, availMin: hours.close - hours.open };
+}
+const statusSummary = (s = {}) => ({
+  status: s.status || 'new', packed: !!s.packed_at || ['packed', 'delivered'].includes(s.status), packedCount: (s.packed_items || []).length,
+  delivered: s.status === 'delivered', tripStartedAt: s.trip_started_at || null, tripReturnedAt: s.trip_returned_at || null,
+  signed: !!s.signoff, signedShort: s.signoff ? (s.signoff.items || []).some((i) => !i.received) : false, driverNote: s.driver_note || '', photo: s.pod_path || null,
+  noticeSentAt: s.notice_sent_at || null,
+});
+
+app.get('/api/office/schedule', async (req, res) => {
+  if (!(await officeGuard(req, res))) return;
+  const today = sydneyDate(), days = [...Array(14)].map((_, i) => { const d = new Date(today + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + i); return d.toISOString().slice(0, 10); });
+  try {
+    const orders = stripe ? await deskOrders() : [];
+    const cal = await calendarBookings(req, days[0], days[days.length - 1]);
+    const st = await statusesFor(req, [...orders.map((o) => o.id), ...cal.map((r) => 'cal:' + r.event_id)]);
+    const edits = orders.length ? await sbAsUser(req, `order_edits?order_id=in.${encodeURIComponent(`(${orders.map((o) => `"${o.id}"`).join(',')})`)}&select=*`) : [];
+    const ed = Object.fromEntries(edits.map((r) => [r.order_id, r]));
+    const needsDate = [], byDay = Object.fromEntries(days.map((d) => [d, []]));
+    for (const o0 of orders) {
+      const e = ed[o0.id], s = st[o0.id] || {};
+      const o = e ? { ...o0, items: e.items, fulfilment: e.fulfilment, address: e.address, notes: e.notes } : o0;
+      if (o.fulfilment !== 'delivery' || o.cancelled || s.status === 'cancelled') continue;
+      const pc = postcodeFor(o.address), km = pc ? delivery.roadKm(pc) : null, est = tripEstimate(km);
+      const ws = toMin(s.delivery_window_start), we = toMin(s.delivery_window_end);
+      const stop = { kind: 'order', id: o.id, reference: o.reference, name: o.customer.name || '', phone: o.customer.phone || '', email: o.customer.email || '',
+        address: o.address || '', suburb: pc && POSTCODES[pc] ? (POSTCODES[pc].suburbs || [])[0] || '' : '', km, ...est,
+        items: (o.items || []).length, paid: !!o.paid, created: o.created, date: s.delivery_date || null,
+        window: ws != null && we != null ? { start: ws, end: we, text: windowText(ws, we) } : null, ...statusSummary(s) };
+      if (!s.delivery_date) { if (s.status !== 'delivered') needsDate.push(stop); continue; }
+      if (byDay[s.delivery_date]) byDay[s.delivery_date].push(stop);
+    }
+    for (const r of cal) {
+      const s = st['cal:' + r.event_id] || {}, day = sydDay(r.starts_at);
+      const pc = postcodeFor(r.address || r.location, r.suburb), km = pc ? delivery.roadKm(pc) : null, est = tripEstimate(km);
+      const ws = toMin(new Date(r.starts_at).toLocaleTimeString('en-GB', { timeZone: 'Australia/Sydney', hour12: false }));
+      const we = r.ends_at ? toMin(new Date(r.ends_at).toLocaleTimeString('en-GB', { timeZone: 'Australia/Sydney', hour12: false })) : ws + 120;
+      byDay[day] && byDay[day].push({ kind: 'calendar', id: 'cal:' + r.event_id, eventId: r.event_id, reference: invRefs(r).length ? 'Inv ' + invRefs(r).join(', ') : r.subject,
+        subject: r.subject, name: r.customer_name || '', phone: r.phone || '', address: r.address || r.location || '', suburb: r.suburb || '', km, ...est,
+        cancelled: r.cancelled, example: r.is_example, cal: r, date: day, window: { start: ws, end: we, text: windowText(ws, we) }, ...statusSummary(s) });
+    }
+    const out = days.map((d) => {
+      const stops = byDay[d].filter((x) => !x.cancelled);
+      const plan = planDay(d, stops);
+      const all = [...byDay[d]].sort((a, b) => (a.window ? a.window.start : a.suggestion && a.suggestion.fits ? toMin(a.suggestion.start) : 9999) - (b.window ? b.window.start : b.suggestion && b.suggestion.fits ? toMin(b.suggestion.start) : 9999));
+      return { date: d, ...plan, stops: all };
+    });
+    needsDate.sort((a, b) => a.created - b.created);
+    res.json({ today, planning: PLAN, needsDate, days: out });
+  } catch (err) {
+    console.error('schedule error:', err.message);
+    res.status(500).json({ error: 'Could not load the delivery schedule: ' + err.message });
+  }
+});
+
+// Email the customer their delivery day and time window (sent only when office staff press the button).
+app.post('/api/office/delivery-notice', async (req, res) => {
+  const user = await officeGuard(req, res);
+  if (!user) return;
+  if (!mailer.enabled()) return res.status(503).json({ error: 'Email sending isn’t switched on.' });
+  const b = req.body || {};
+  const to = clean(b.to, 200).toLowerCase(), name = clean(b.name, 100), ref = clean(b.reference, 40), address = clean(b.address, 300), orderId = clean(b.orderId, 120);
+  const day = String(b.date || ''), ws = toMin(b.start), we = toMin(b.end);
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(to)) return res.status(400).json({ error: 'This order has no customer email.' });
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || ws == null || we == null || we <= ws) return res.status(400).json({ error: 'Set the delivery date and time first.' });
+  const when = new Date(day + 'T12:00:00Z').toLocaleDateString('en-AU', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' });
+  const first = (name.split(' ')[0] || 'there').replace(/[^\p{L}'-]/gu, '') || 'there';
+  const text = `Hi ${first},\n\nYour Big Hands Building Supplies delivery${ref ? ' (order #' + ref + ')' : ''} is booked for ${when}, between ${fmtClock(ws)} and ${fmtClock(we)}.\n${address ? `\nDelivery address: ${address}\n` : ''}
+Please have someone on site to check the items and sign for the delivery, and to help unload if needed. If the time doesn't suit, or the address needs changing, just reply to this email or call us on 1300 242 799.\n\nThanks,\nBig Hands Building Supplies\n60-68 Hampstead Road, Auburn NSW 2144 · 1300 242 799`;
+  const escH = (x) => String(x).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const html = `<div style="font:15px/1.5 Arial,sans-serif;color:#222;max-width:560px">${escH(text).replace(/\n/g, '<br>').replace(escH(`${when}, between ${fmtClock(ws)} and ${fmtClock(we)}`), `<strong>${escH(`${when}, between ${fmtClock(ws)} and ${fmtClock(we)}`)}</strong>`)}</div>`;
+  try {
+    await mailer.send({ to, subject: `Your delivery – ${when}, ${windowText(ws, we)}`, text, html });
+    if (orderId) await sbAsUser(req, `order_status?order_id=eq.${encodeURIComponent(orderId)}`, { method: 'PATCH', body: JSON.stringify({ notice_sent_at: new Date().toISOString() }) });
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('delivery notice error:', err.message);
+    res.status(500).json({ error: 'Could not send the email: ' + err.message });
   }
 });
 

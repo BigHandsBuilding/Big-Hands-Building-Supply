@@ -44,6 +44,10 @@
   .signed{background:#eaf6ec;border:1px solid #9fd3a9;border-radius:6px;padding:8px 10px;margin:8px 0;font-weight:600}
   .sign .items.big li{font-size:17px;padding:12px 0}.sign .items.big input{width:28px;height:28px}
   .sign .items.big label{display:flex;gap:12px;align-items:flex-start;width:100%;cursor:pointer}
+  body.view-only .shiftbar, body.view-only .done-bar, body.view-only .signbtn, body.view-only [data-undo-start], body.view-only [data-photo],
+  body.view-only [data-sign], body.view-only #packed, body.view-only #unpack, body.view-only #note, body.view-only .install{display:none!important}
+  .vo-status{display:none} body.view-only .vo-status{display:block;margin:8px 0;font-weight:600}
+  .vo-banner{display:none} body.view-only .vo-banner{display:block;background:#eef6fb;border:1px solid #b9dcee;border-radius:6px;padding:8px 10px;margin:0 0 12px;font-size:14px}
   .onway{background:#e8f4fb;border:2px solid #127fb5;border-radius:6px;padding:10px;font-weight:700;font-size:16px;color:#0b5c84}
   .install{background:#eef6fb;border:1px solid #b9dcee;border-radius:6px;padding:10px 12px;margin:0 0 12px;font-size:14px}
   @media print{ header.site,footer.site,.run-top,.acts,.done-bar,.no-print{display:none!important} .stop{break-inside:avoid;opacity:1!important} }
@@ -54,6 +58,7 @@
 <script>
 const root = document.getElementById('root');
 const syd = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Australia/Sydney' }).format(new Date());
+let viewOnly = false;
 let date = qs('date') || syd(), data = null, packData = null, view = location.hash === '#pack' ? 'pack' : 'run', packing = null, signing = null;
 const splitNote = (d) => { const i = String(d).indexOf(' — NOTE: '); return i < 0 ? [String(d), ''] : [String(d).slice(0, i), String(d).slice(i + 9)]; };
 const mapsTo = (addr) => 'https://www.google.com/maps/dir/?api=1&travelmode=driving&destination=' + encodeURIComponent(addr);
@@ -77,6 +82,10 @@ function routeLinks(stops, warehouse) {
 async function start() {
   const s = await Auth.session();
   if (!s) return renderLogin(root, { title: 'Driver login', intro: 'Log in with your username (or email) and password.', onDone: start });
+  // Office logins get a view-only run: what's out, what's delivered and the packing lists. Only the driver taps.
+  try { const me = await Auth.profile(); viewOnly = !me || me.role !== 'driver'; } catch { viewOnly = readJSON('bh_view_only', false); }
+  writeJSON('bh_view_only', viewOnly);
+  document.body.classList.toggle('view-only', viewOnly);
   load();
 }
 
@@ -112,6 +121,7 @@ async function load(quiet) {
 /* ---------- Shift clock (hours in the warehouse are paid hourly; delivery trips are paid per delivery) ---------- */
 let shift = readJSON('bh_shift', null);
 async function loadShift() {
+  if (viewOnly) return;
   try {
     const s = await Auth.session(); if (!s) return;
     const { data: rows, error } = await sb.from('driver_shifts').select('started_at, ended_at, work_date').eq('driver_id', s.user.id).order('started_at', { ascending: false }).limit(1);
@@ -119,7 +129,7 @@ async function loadShift() {
   } catch {}
 }
 function shiftHtml() {
-  if (date !== syd()) return '';
+  if (viewOnly || date !== syd()) return '';
   const on = shift && !shift.ended_at, today = shift && new Intl.DateTimeFormat('en-CA', { timeZone: 'Australia/Sydney' }).format(new Date(shift.started_at)) === syd();
   if (on) return `<div class="shiftbar on">🟢 On shift since ${hm(shift.started_at)} (${dur(shift.started_at, Date.now())})${shift.pending ? ' · will send when back online' : ''} <button class="btn ghost" id="clock-off">Clock off</button></div>`;
   if (today && shift.ended_at) return `<div class="shiftbar">Shift ${hm(shift.started_at)}–${hm(shift.ended_at)} (${dur(shift.started_at, shift.ended_at)}). <a href="#" id="clock-reopen">Clocked off by mistake? Reopen</a></div>`;
@@ -188,6 +198,7 @@ async function flushQueue() {
 window.addEventListener('online', () => load(true));
 // Send one update now, or keep it on the phone if there's no signal.
 async function update(item, okMsg, reload = true) {
+  if (viewOnly) return toast('Only the driver’s login can do this');
   item = { at: Date.now(), ...item };
   if (!navigator.onLine) { enqueue(item); applyQueue(); draw(); return toast('No signal — saved on the phone, it will send automatically'); }
   const { error } = await send(item);
@@ -297,7 +308,7 @@ function bindTabs() {
   root.querySelectorAll('[data-view]').forEach((b) => b.onclick = () => { view = b.dataset.view; packing = null; history.replaceState(null, '', '/driver' + (view === 'pack' ? '#pack' : '')); load(); });
 }
 function banners() {
-  return `${installHelp()}${offlineSince ? `<div class="offline">📴 No signal — showing what was loaded at ${new Date(offlineSince).toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit' })}. Anything you tick or mark is saved and sent when you’re back online.</div>` : ''}
+  return `<div class="vo-banner no-print">👀 <strong>Office view</strong> — you can see what’s out, delivered and packed. Only the driver’s login can clock on, start deliveries, tick packing and take sign-offs.</div>${installHelp()}${offlineSince ? `<div class="offline">📴 No signal — showing what was loaded at ${new Date(offlineSince).toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit' })}. Anything you tick or mark is saved and sent when you’re back online.</div>` : ''}
     ${queue().length ? `<div class="offline">⏳ ${queue().length} update${queue().length === 1 ? '' : 's'} waiting to send to the office.</div>` : ''}`;
 }
 function draw() {
@@ -355,7 +366,7 @@ function drawRun() {
 function itemsHtml(o) {
   const t = new Set(o.packedItems);
   return `<ul class="items">${o.items.map((it, n) => { const [d, note] = splitNote(it.description);
-    return `<li><label style="display:flex;gap:10px;align-items:flex-start;width:100%;cursor:pointer"><input type="checkbox" data-tick="${esc(o.id)}|${n}" ${t.has(n) ? 'checked' : ''} aria-label="Packed"><span class="q">${it.quantity} ×</span><span>${esc(d)}${it.sku ? ` <span class="muted">(${esc(it.sku)})</span>` : ''}${note ? `<span class="note">Note: ${esc(note)}</span>` : ''}</span></label></li>`; }).join('')}</ul>`;
+    return `<li><label style="display:flex;gap:10px;align-items:flex-start;width:100%;cursor:pointer"><input type="checkbox" data-tick="${esc(o.id)}|${n}" ${t.has(n) ? 'checked' : ''} ${viewOnly ? 'disabled' : ''} aria-label="Packed"><span class="q">${it.quantity} ×</span><span>${esc(d)}${it.sku ? ` <span class="muted">(${esc(it.sku)})</span>` : ''}${note ? `<span class="note">Note: ${esc(note)}</span>` : ''}</span></label></li>`; }).join('')}</ul>`;
 }
 function stopHtml(s, i) {
   return `<div class="stop ${s.delivered ? 'done' : ''}">
@@ -368,6 +379,9 @@ function stopHtml(s, i) {
     ${itemsHtml(s)}
     ${s.driverNote && !s.delivered ? `<p class="error" style="margin:6px 0">⚠ ${esc(s.driverNote)}</p>` : ''}
     ${signoffHtml(s)}
+    <div class="vo-status">${s.delivered ? `✅ Delivered${s.tripStartedAt && s.tripReturnedAt ? ` — trip ${dur(s.tripStartedAt, s.tripReturnedAt)} (${hm(s.tripStartedAt)}–${hm(s.tripReturnedAt)})` : s.deliveredAt ? ' ' + hm(s.deliveredAt) : ''}`
+      : s.tripStartedAt && !s.tripReturnedAt ? `<span style="color:#0b5c84">🚚 Out for delivery since ${hm(s.tripStartedAt)} (${dur(s.tripStartedAt, Date.now())})</span>`
+      : s.tripReturnedAt ? `<span class="error">↩ Back without delivering at ${hm(s.tripReturnedAt)}</span>` : '<span class="muted">⏳ Not started yet</span>'}</div>
     <div class="done-bar">${s.delivered
       ? `<span class="paid" style="flex:2">✅ Delivered${s.tripStartedAt && s.tripReturnedAt ? ` — trip took ${dur(s.tripStartedAt, s.tripReturnedAt)} (${hm(s.tripStartedAt)}–${hm(s.tripReturnedAt)})` : s.deliveredAt ? ' ' + hm(s.deliveredAt) : ''}${s.pending ? ' · will send when back online' : ''}${s.photo ? ' · 📷 photo saved' : ''}</span><button class="btn ghost" data-undo-back="${esc(s.id)}">Undo</button>`
       : s.tripStartedAt && !s.tripReturnedAt
@@ -402,7 +416,7 @@ function drawPacking() {
   document.getElementById('sub').textContent = `Packing #${o.reference} · ${d} of ${n} packed`;
   root.innerHTML = `${banners()}${tabsHtml()}<p><button class="btn ghost" id="back">‹ All orders</button></p>
     <div class="stop">
-      <h2><span>${esc(o.name || 'Customer')}</span><span class="muted" style="font-size:13px">#${esc(o.reference)}</span></h2>
+      <h2><span>${esc(o.name || o.suburb || 'Customer')}</span><span class="muted" style="font-size:13px">${o.booked ? '' : '#'}${esc(o.reference)}</span></h2>
       <div><strong>${o.fulfilment === 'delivery' ? '🚚 Delivery' + (o.deliveryDate ? ' ' + fmtDay(o.deliveryDate) + (o.window ? ' ' + o.window : '') : ' – date not booked') + (o.suburb ? ' · ' + esc(o.suburb) : '') : '🏬 Pick-up'}</strong></div>
       ${o.notes ? `<div class="notes"><strong>Notes:</strong> ${esc(o.notes)}</div>` : ''}
       <p style="margin:8px 0 0;font-size:18px"><strong>${d} of ${n} packed</strong></p>
