@@ -9,6 +9,7 @@
 <section><div class="wrap">
   <div id="pdp">Loading…</div>
   <div class="desc" id="desc"></div>
+  <div id="projects-wrap" hidden><div class="section-title" style="margin-top:48px"><h2>Projects built with this</h2></div><div class="gallery-grid" id="pjs"></div><p><a id="pjs-more" href="/projects">See more projects →</a></p></div>
   <div id="related-wrap" hidden><div class="section-title" style="margin-top:48px"><h2>Related products</h2></div><div class="grid" id="related"></div></div>
 </div></section>
 <script>
@@ -125,6 +126,32 @@ getCatalog().then((cat) => {
   if (p.description || optionsHtml) document.getElementById('desc').innerHTML = (p.description ? '<h2>Description</h2>' + p.description : '') + optionsHtml + deliveryHtml;
   const related = cat.products.filter((x) => x.handle !== p.handle && !(p.alsoNeed || []).includes(x.handle) && x.categories.some((c) => p.categories.includes(c))).slice(0, 4);
   if (related.length) { document.getElementById('related').innerHTML = related.map(productCard).join(''); document.getElementById('related-wrap').hidden = false; }
+  showProjects(p);
 });
+// Real job photos (Projects page) that match this product, e.g. carport photos on carport products.
+function projectCats(p) {
+  const h = p.handle, c = p.categories;
+  if (/carport/.test(h)) return ['Carport'];
+  if (/gazabo|pergola/.test(h)) return ['Pergola'];
+  if (h === 'window-awning') return ['Other'];
+  if (c.includes('fencing') || /slat/.test(h)) return ['Fencing'];
+  if (c.includes('insulated-roof') || /eps-panel|pir/.test(h)) return ['Insulated roof'];
+  if (c.includes('insulated-wall-panel') || /cladding/.test(h)) return ['Cladding & wall panels'];
+  if (c.includes('polycarbonate') || /twinwall|polycarbonate|arch-beam|aluminium-(beam|post)/.test(h)) return ['Pergola', 'Carport'];
+  return [];
+}
+async function showProjects(p) {
+  const cats = projectCats(p); if (!cats.length) return;
+  try {
+    const r = await fetch(`https://aynhkquiqziiyzpadqme.supabase.co/rest/v1/gallery_photos?select=path,caption,category&published=eq.true&category=in.(${cats.map((c) => encodeURIComponent('"' + c + '"')).join(',')})&order=sort.asc&limit=4`,
+      { headers: { apikey: 'sb_publishable__WDdYGSR175rQKCWMEkbsQ_20hH5azp' } });
+    const list = r.ok ? await r.json() : [];
+    if (!list.length) return;
+    const url = (path) => path.startsWith('/') ? path : `https://aynhkquiqziiyzpadqme.supabase.co/storage/v1/object/public/gallery/${path.split('/').map(encodeURIComponent).join('/')}`;
+    document.getElementById('pjs').innerHTML = list.map((x) => `<figure><a href="/projects?cat=${encodeURIComponent(x.category)}"><img src="${esc(url(x.path))}" alt="${esc(x.caption || x.category)}" loading="lazy"></a><figcaption>${esc(x.caption || x.category)}</figcaption></figure>`).join('');
+    document.getElementById('pjs-more').href = '/projects?cat=' + encodeURIComponent(cats[0]);
+    document.getElementById('projects-wrap').hidden = false;
+  } catch { /* projects are a nice extra — skip quietly if they can't load */ }
+}
 </script>
 </body></html>

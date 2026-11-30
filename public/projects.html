@@ -56,6 +56,11 @@ function open(list, i) {
   const key = (e) => { if (e.key === 'Escape') close(); if (e.key === 'ArrowLeft') bg.querySelector('.lb-prev').click(); if (e.key === 'ArrowRight') bg.querySelector('.lb-next').click(); };
   function close() { bg.remove(); document.removeEventListener('keydown', key); }
   bg.onclick = (e) => { if (e.target === bg) close(); };
+  // Swipe left/right on phones.
+  let x0 = null;
+  bg.addEventListener('touchstart', (e) => { x0 = e.touches[0].clientX; }, { passive: true });
+  bg.addEventListener('touchend', (e) => { if (x0 == null) return; const dx = e.changedTouches[0].clientX - x0; x0 = null;
+    if (Math.abs(dx) > 50) bg.querySelector(dx < 0 ? '.lb-next' : '.lb-prev').click(); });
   document.addEventListener('keydown', key);
   document.body.appendChild(bg); show();
 }
