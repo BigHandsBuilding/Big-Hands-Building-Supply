@@ -122,6 +122,7 @@ const lastSeen = () => { try { return Number(localStorage.getItem('bh_orders_see
 const seenAtOpen = lastSeen();
 
 // Tab labels show how many orders and enquiries are waiting.
+let deliveryWarn = 0; // "needs attention" count from the Deliveries tab, also shown in the browser tab title
 async function updateBadges() {
   const { count } = await sb.from('enquiries').select('id', { count: 'exact', head: true }).eq('status', 'new');
   const enqBtn = root.querySelector('[data-tab=enquiries]');
@@ -129,7 +130,8 @@ async function updateBadges() {
   const newOrders = orders.filter((o) => st(o) === 'new').length;
   const ordBtn = root.querySelector('[data-tab=orders]');
   if (ordBtn) ordBtn.textContent = newOrders ? `Orders (${newOrders})` : 'Orders';
-  document.title = (newOrders + (count || 0) ? `(${newOrders + (count || 0)}) ` : '') + 'Office – Big Hands Building Supply';
+  const n = newOrders + (count || 0) + deliveryWarn;
+  document.title = (n ? `(${n}) ` : '') + 'Office – Big Hands Building Supply';
 }
 
 async function renderOrders({ quiet = false } = {}) {
@@ -806,7 +808,8 @@ async function renderDeliveries() {
       const canPlan = live.some((x) => x.kind === 'order' && !x.window && !x.delivered && x.suggestion && x.suggestion.fits);
       return `<div class="sched-day"><h3>${dayName(day.date)} <span class="muted" style="font-size:14px;font-weight:400">${live.length} deliver${live.length === 1 ? 'y' : 'ies'}${day.closed ? ' · closed day' : ` · ${day.open}–${day.close}`}</span>
         ${live.length ? `<span class="loadbar" title="About ${Math.round(day.usedMin / 60 * 10) / 10} h of driving and unloading out of ${Math.round(day.availMin / 60 * 10) / 10} h"><span style="width:${pct}%;${pct > 90 ? 'background:#d93025' : ''}"></span></span><span class="muted" style="font-size:13px">~${Math.round(day.usedMin / 60 * 10) / 10} h of ${Math.round(day.availMin / 60 * 10) / 10} h</span>` : ''}
-        ${canPlan ? `<button class="btn" style="padding:6px 12px;font-size:13px" data-plan="${day.date}">⏱ Use suggested times</button>` : ''}</h3>
+        ${canPlan ? `<button class="btn" style="padding:6px 12px;font-size:13px" data-plan="${day.date}">⏱ Use suggested times</button>` : ''}
+        ${live.length ? `<button class="btn ghost" style="padding:6px 12px;font-size:13px" data-copyday="${day.date}">📋 Copy as text</button>` : ''}</h3>
         ${day.stops.map((x) => stopHtml(x, day.date)).join('') || '<p class="muted" style="padding:10px 14px;margin:0">No deliveries booked.</p>'}</div>`; }).join('')}
     <p class="muted">Showing today and the next two weeks (days with deliveries).</p>`;
   const reload = () => renderDeliveries();
@@ -818,6 +821,13 @@ async function renderDeliveries() {
     const t = el.value === '' ? null : +el.value;
     const err = await saveSched(el.dataset.swin, { delivery_window_start: t == null ? null : hhmmOf(t), delivery_window_end: t == null ? null : hhmmOf(t + 120), notice_sent_at: null });
     if (err) return alert(err); toast(t == null ? 'Time removed' : 'Time set — it’s on the driver’s run'); reload();
+  });
+  // A day's run as plain text, to paste into a text message or email.
+  tab.querySelectorAll('[data-copyday]').forEach((b) => b.onclick = async () => {
+    const day = d.days.find((x) => x.date === b.dataset.copyday), live = day.stops.filter((x) => !x.cancelled && !x.dupOf);
+    const text = [`Big Hands deliveries – ${dayName(day.date).replace(/ \((today|tomorrow)\)$/, '')}`, ...live.map((x, i) =>
+      `${i + 1}. ${x.window ? x.window.text : x.suggestion && x.suggestion.fits ? '~' + x.suggestion.text : 'time TBC'} – ${x.kind === 'order' ? '#' + x.reference : x.reference}${x.name ? ' ' + x.name : ''}${x.phone ? ' (' + x.phone + ')' : ''} – ${x.address || x.suburb || 'address TBC'}${x.delivered ? ' ✔ delivered' : ''}`)].join('\n');
+    try { await navigator.clipboard.writeText(text); toast('Copied — paste it into a text or email'); } catch { prompt('Copy this:', text); }
   });
   tab.querySelectorAll('[data-plan]').forEach((b) => b.onclick = async () => {
     const day = d.days.find((x) => x.date === b.dataset.plan), todo = day.stops.filter((x) => x.kind === 'order' && !x.window && !x.delivered && x.suggestion && x.suggestion.fits);
@@ -875,6 +885,7 @@ function attentionHtml(list) {
 function setDeliveryBadge(list) {
   const n = (list || []).filter((x) => x.level === 'warn').length, b = root.querySelector('[data-tab=deliveries]');
   if (b) b.textContent = n ? `Deliveries (⚠ ${n})` : 'Deliveries';
+  if (n !== deliveryWarn) { deliveryWarn = n; updateBadges(); }
 }
 async function refreshDeliveryBadge() {
   try { const s = await Auth.session(); const r = await fetch('/api/office/schedule', { headers: { Authorization: 'Bearer ' + s.access_token } });
