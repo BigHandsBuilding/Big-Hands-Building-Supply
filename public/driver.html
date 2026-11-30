@@ -37,6 +37,9 @@
   .slot{display:inline-block;background:#127fb5;color:#fff;border-radius:4px;padding:2px 8px;font-weight:700;font-size:15px}
   .tag{display:inline-block;background:#eef6fb;border:1px solid #b9dcee;border-radius:4px;padding:1px 6px;font-size:12px;color:#0b5c84}
   .tag.ex{background:#fff4d6;border-color:#e9b949;color:#7a5200}
+  .shiftbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;border:1px solid var(--line);border-radius:6px;padding:8px 10px;margin:0 0 12px;font-weight:600}
+  .shiftbar.on{background:#eaf6ec;border-color:#9fd3a9}.shiftbar.off{background:#fff8e1;border-color:#e9b949}
+  .shiftbar .btn{padding:8px 14px;font-size:14px;margin-left:auto}
   .onway{background:#e8f4fb;border:2px solid #127fb5;border-radius:6px;padding:10px;font-weight:700;font-size:16px;color:#0b5c84}
   .install{background:#eef6fb;border:1px solid #b9dcee;border-radius:6px;padding:10px 12px;margin:0 0 12px;font-size:14px}
   @media print{ header.site,footer.site,.run-top,.acts,.done-bar,.no-print{display:none!important} .stop{break-inside:avoid;opacity:1!important} }
@@ -89,6 +92,7 @@ async function load(quiet) {
     const d = await api(view === 'run' ? '/api/driver/run?date=' + date : '/api/driver/pack');
     if (view === 'run') data = d; else packData = d;
     offlineSince = null; writeJSON(key, { at: Date.now(), data: d });
+    await loadShift();
   } catch (e) {
     const saved = readJSON(key, null);
     if (e.server || !saved) {
@@ -101,13 +105,46 @@ async function load(quiet) {
   applyQueue(); draw();
 }
 
+/* ---------- Shift clock (hours in the warehouse are paid hourly; delivery trips are paid per delivery) ---------- */
+let shift = readJSON('bh_shift', null);
+async function loadShift() {
+  try {
+    const s = await Auth.session(); if (!s) return;
+    const { data: rows, error } = await sb.from('driver_shifts').select('started_at, ended_at, work_date').eq('driver_id', s.user.id).order('started_at', { ascending: false }).limit(1);
+    if (!error) { shift = rows[0] || null; writeJSON('bh_shift', shift); }
+  } catch {}
+}
+function shiftHtml() {
+  if (date !== syd()) return '';
+  const on = shift && !shift.ended_at, today = shift && new Intl.DateTimeFormat('en-CA', { timeZone: 'Australia/Sydney' }).format(new Date(shift.started_at)) === syd();
+  if (on) return `<div class="shiftbar on">🟢 On shift since ${hm(shift.started_at)} (${dur(shift.started_at, Date.now())})${shift.pending ? ' · will send when back online' : ''} <button class="btn ghost" id="clock-off">Clock off</button></div>`;
+  if (today && shift.ended_at) return `<div class="shiftbar">Shift ${hm(shift.started_at)}–${hm(shift.ended_at)} (${dur(shift.started_at, shift.ended_at)}). <a href="#" id="clock-reopen">Clocked off by mistake? Reopen</a></div>`;
+  return `<div class="shiftbar off">⚪ Not clocked on <button class="btn" id="clock-on">▶ Clock on</button></div>`;
+}
+function bindShift() {
+  const on = root.querySelector('#clock-on'), off = root.querySelector('#clock-off'), re = root.querySelector('#clock-reopen');
+  if (on) on.onclick = () => update({ kind: 'shift', action: 'start' }, 'Clocked on');
+  if (off) off.onclick = () => {
+    const out = data && data.stops.find((x) => x.tripStartedAt && !x.tripReturnedAt && !x.delivered);
+    if (out && !confirm(`${out.name} is still “on the way”. Clock off anyway?`)) return;
+    if (!confirm('Clock off for the day?')) return;
+    update({ kind: 'shift', action: 'end' }, 'Clocked off — thanks!');
+  };
+  if (re) re.onclick = (e) => { e.preventDefault(); if (confirm('Reopen your shift? Your clock-on time is kept.')) update({ kind: 'shift', action: 'undo_end' }, 'Shift reopened'); };
+}
+
 /* ---------- Updates that wait for signal (Delivered taps and packing ticks) ---------- */
 const queue = () => readJSON('bh_driver_queue', []);
 function enqueue(item) { writeJSON('bh_driver_queue', [...queue().filter((q) => !(q.kind === item.kind && q.id === item.id && (q.kind !== 'trip' || q.action === item.action))), { at: Date.now(), ...item }]); }
 function applyQueue() {
   for (const q of queue()) {
+    if (q.kind === 'shift') { const t = new Date(q.at).toISOString();
+      shift = q.action === 'start' ? { started_at: shift && !shift.ended_at ? shift.started_at : t, ended_at: null, pending: true }
+        : q.action === 'end' && shift ? { ...shift, ended_at: t, pending: true } : q.action === 'undo_end' && shift ? { ...shift, ended_at: null, pending: true } : shift;
+      continue; }
     for (const list of [data && data.stops, packData && packData.orders]) {
       const o = list && list.find((x) => x.id === q.id); if (!o) continue;
+      if (q.kind === 'shift') continue;
       if (q.kind === 'trip') { applyTrip(o, q); o.pending = true; }
       else if ((q.kind || 'deliver') === 'deliver') { o.delivered = q.delivered; if (q.note) o.driverNote = q.note; if (!q.delivered && o.tripStartedAt && !o.tripReturnedAt) o.tripReturnedAt = new Date(q.at).toISOString(); o.pending = true; }
       else { o.packedItems = q.items; o.packed = q.done; if (q.note) o.packingNote = q.note; o.pending = true; }
@@ -123,7 +160,8 @@ function applyTrip(o, q) {
   else if (q.action === 'undo_back') { o.tripReturnedAt = null; o.delivered = false; o.deliveredAt = null; }
   else if (q.action === 'undo_start') { o.tripPrevStartedAt = o.tripStartedAt || o.tripPrevStartedAt; o.tripStartedAt = null; o.tripReturnedAt = null; }
 }
-const send = (q) => q.kind === 'trip' ? sb.rpc('driver_trip', { p_order_id: q.id, p_action: q.action, p_at: new Date(q.at).toISOString() })
+const send = (q) => q.kind === 'shift' ? sb.rpc('driver_shift', { p_action: q.action, p_at: new Date(q.at).toISOString() })
+  : q.kind === 'trip' ? sb.rpc('driver_trip', { p_order_id: q.id, p_action: q.action, p_at: new Date(q.at).toISOString() })
   : (q.kind || 'deliver') === 'deliver'
   ? sb.rpc('driver_set_status', { p_order_id: q.id, p_delivered: q.delivered, p_note: q.note || null })
   : sb.rpc('pack_order', { p_order_id: q.id, p_items: q.items, p_done: q.done, p_note: q.note || null });
@@ -201,7 +239,7 @@ function drawRun() {
   const { stops, warehouse, unscheduled } = data, left = stops.filter((s) => !s.delivered);
   document.getElementById('sub').textContent = `${new Date(date + 'T00:00').toLocaleDateString('en-AU', { weekday: 'long', day: 'numeric', month: 'long' })} · ${stops.length} deliver${stops.length === 1 ? 'y' : 'ies'}${stops.length ? ` · ${left.length} to go` : ''}`;
   const links = routeLinks(stops, warehouse);
-  root.innerHTML = `${banners()}${tabsHtml()}<div class="run-top">
+  root.innerHTML = `${banners()}${tabsHtml()}${shiftHtml()}<div class="run-top">
       <button class="btn ghost" data-day="-1">‹ Prev</button><input type="date" id="day" value="${date}"><button class="btn ghost" data-day="1">Next ›</button>
       <button class="btn ghost" id="today">Today</button><button class="btn ghost" onclick="window.print()">🖨 Print run sheet</button></div>
     ${links.length ? `<p class="no-print">${links.map((l, i) => `<a class="btn" href="${esc(l)}" target="_blank" rel="noopener">🗺 Open ${links.length > 1 ? 'leg ' + (i + 1) + ' of the ' : ''}route in Google Maps</a>`).join(' ')}</p>` : ''}
@@ -213,7 +251,9 @@ function drawRun() {
   root.querySelector('#day').onchange = (e) => go(e.target.value);
   root.querySelector('#today').onclick = () => go(syd());
   root.querySelectorAll('[data-photo]').forEach((b) => b.onclick = (e) => { e.preventDefault(); takePhoto(b.dataset.photo, false); });
-  root.querySelectorAll('[data-start]').forEach((b) => b.onclick = () => {
+  bindShift();
+  root.querySelectorAll('[data-start]').forEach((b) => b.onclick = async () => {
+    if (date === syd() && !(shift && !shift.ended_at) && confirm('You’re not clocked on. Clock on now as well?')) await update({ kind: 'shift', action: 'start' }, null, false);
     const other = data.stops.find((x) => x.tripStartedAt && !x.delivered && x.id !== b.dataset.start);
     if (other && !confirm(`${other.name} is still marked “on the way”. Start this delivery as well?`)) return;
     update({ kind: 'trip', action: 'start', id: b.dataset.start }, 'Delivery started — drive safe');

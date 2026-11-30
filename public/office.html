@@ -26,8 +26,8 @@ async function start() {
   if (!me || me.role !== 'admin') { root.innerHTML = '<p>This page is for Big Hands office staff only. <a href="/account">Go to my account</a></p>'; return; }
   const { data } = await sb.from('settings').select('key, value');
   settings = Object.fromEntries((data || []).map((r) => [r.key, r.value]));
-  root.innerHTML = `<div class="tabs"><button data-tab="orders" class="active">Orders</button><button data-tab="enquiries">Enquiries</button><button data-tab="deliveries">Deliveries</button><button data-tab="customers">Customers</button><button data-tab="jobs">Installer jobs</button><button data-tab="tradies">Tradies</button><button data-tab="promotions">Promotions</button><button data-tab="gallery">Gallery</button><button data-tab="staff">Staff</button><button data-tab="settings">Settings</button></div><div id="tab"></div>`;
-  const tabs = { orders: renderOrders, enquiries: renderEnquiries, deliveries: renderDeliveries, customers: renderCustomers, jobs: renderJobs, tradies: renderTradies, promotions: renderPromotions, gallery: renderGallery, staff: renderStaff, settings: renderSettings };
+  root.innerHTML = `<div class="tabs"><button data-tab="orders" class="active">Orders</button><button data-tab="enquiries">Enquiries</button><button data-tab="deliveries">Deliveries</button><button data-tab="pay">Driver pay</button><button data-tab="customers">Customers</button><button data-tab="jobs">Installer jobs</button><button data-tab="tradies">Tradies</button><button data-tab="promotions">Promotions</button><button data-tab="gallery">Gallery</button><button data-tab="staff">Staff</button><button data-tab="settings">Settings</button></div><div id="tab"></div>`;
+  const tabs = { orders: renderOrders, enquiries: renderEnquiries, deliveries: renderDeliveries, pay: renderDriverPay, customers: renderCustomers, jobs: renderJobs, tradies: renderTradies, promotions: renderPromotions, gallery: renderGallery, staff: renderStaff, settings: renderSettings };
   root.querySelectorAll('[data-tab]').forEach((b) => b.onclick = () => {
     root.querySelectorAll('[data-tab]').forEach((x) => x.classList.toggle('active', x === b));
     currentTab = b.dataset.tab; tabs[b.dataset.tab]();
@@ -679,6 +679,153 @@ async function renderDeliveries() {
     const { error } = await sb.from('calendar_deliveries').delete().eq('event_id', b.dataset.delEx);
     if (error) return alert(friendlyError(error)); toast('Example deleted'); renderDeliveries();
   });
+}
+
+/* ================= Driver pay ================= */
+// Warehouse time (shift minus unpaid break minus delivery trips) is paid at the hourly rate; each delivery is paid a flat fee.
+// Trip time comes from the driver's Start delivery / Back from delivery taps; overlapping trips are only counted once.
+let payWeek = null, payDriver = null;
+const mondayOf = (d) => { const x = new Date(d + 'T12:00:00Z'); x.setUTCDate(x.getUTCDate() - ((x.getUTCDay() + 6) % 7)); return x.toISOString().slice(0, 10); };
+const addDays = (d, n) => { const x = new Date(d + 'T12:00:00Z'); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); };
+const hrs = (min) => (min / 60).toFixed(2);
+const hmm = (min) => `${Math.floor(min / 60)}h ${String(Math.round(min % 60)).padStart(2, '0')}m`;
+function unionMinutes(spans) {
+  const s = spans.filter(([a, b]) => b > a).sort((x, y) => x[0] - y[0]); let total = 0, cur = null;
+  for (const [a, b] of s) { if (!cur || a > cur[1]) { if (cur) total += cur[1] - cur[0]; cur = [a, b]; } else cur[1] = Math.max(cur[1], b); }
+  if (cur) total += cur[1] - cur[0];
+  return total / 60000;
+}
+// Turns "7:05" / "7:05am" / "15:30" on a Sydney date into a timestamp.
+function sydStamp(day, text) {
+  const m = String(text).trim().toLowerCase().match(/^(\d{1,2})(?::(\d{2}))?\s*(am|pm)?$/); if (!m) return null;
+  let h = +m[1]; const mi = +(m[2] || 0); if (m[3] === 'pm' && h < 12) h += 12; if (m[3] === 'am' && h === 12) h = 0;
+  if (h > 23 || mi > 59) return null;
+  for (const off of ['+11:00', '+10:00']) { const t = new Date(`${day}T${String(h).padStart(2, '0')}:${String(mi).padStart(2, '0')}:00${off}`);
+    if (sydDayOf(t.toISOString()) === day && sydTimeOf(t.toISOString()).replace(/(am|pm)/, '') === `${h % 12 || 12}:${String(mi).padStart(2, '0')}`) return t.toISOString(); }
+  return null;
+}
+async function renderDriverPay() {
+  const tab = document.getElementById('tab'), seq = ++tabSeq;
+  tab.innerHTML = 'Loading…';
+  payWeek = payWeek || mondayOf(sydToday());
+  const end = addDays(payWeek, 7), fromIso = new Date(payWeek + 'T00:00:00+11:00').getTime() - 864e5, toIso = new Date(end + 'T00:00:00+10:00').getTime() + 864e5;
+  const [{ data: rates, error: e1 }, { data: drivers }, { data: shifts, error: e2 }, { data: trips, error: e3 }, { data: cal }] = await Promise.all([
+    sb.from('driver_pay_rates').select('*').eq('id', 1).single(),
+    sb.from('profiles').select('id, email, full_name').eq('role', 'driver'),
+    sb.from('driver_shifts').select('*').gte('work_date', payWeek).lt('work_date', end).order('started_at'),
+    sb.from('order_status').select('order_id, status, trip_started_at, trip_returned_at, trip_driver, driver_note').gte('trip_started_at', new Date(fromIso).toISOString()).lt('trip_started_at', new Date(toIso).toISOString()),
+    sb.from('calendar_deliveries').select('event_id, subject, customer_name').gte('starts_at', new Date(fromIso).toISOString()).lt('starts_at', new Date(toIso).toISOString()),
+  ]);
+  if (seq !== tabSeq) return;
+  const err = e1 || e2 || e3; if (err) { tab.innerHTML = `<p class="error">${esc(friendlyError(err))}</p>`; return; }
+  const DOMAIN = '@staff.bighandsbuildingsupplies.com.au';
+  const nameOf = (d) => d.full_name || d.email.replace(DOMAIN, '');
+  const ids = new Set([...(drivers || []).map((d) => d.id), ...shifts.map((x) => x.driver_id), ...trips.map((t) => t.trip_driver).filter(Boolean)]);
+  const people = [...ids].map((id) => (drivers || []).find((d) => d.id === id) || { id, email: 'office login', full_name: 'Office login' });
+  if (!payDriver || !ids.has(payDriver)) payDriver = (people[0] || {}).id || null;
+  const calName = Object.fromEntries((cal || []).map((c) => ['cal:' + c.event_id, c.customer_name ? `${c.customer_name} (${c.subject})` : c.subject]));
+  const tripName = (t) => calName[t.order_id] || ((typeof orders !== 'undefined' && orders.find((o) => o.id === t.order_id)) || {}).reference && '#' + orders.find((o) => o.id === t.order_id).reference || t.order_id.slice(-8);
+  const rateSet = rates.hourly_rate != null && rates.delivery_fee != null;
+  const myShifts = shifts.filter((x) => x.driver_id === payDriver), myTrips = trips.filter((t) => (t.trip_driver || payDriver) === payDriver);
+  const days = [...Array(7)].map((_, i) => addDays(payWeek, i));
+  const totals = { shift: 0, brk: 0, trip: 0, wh: 0, del: 0, fail: 0, whPay: 0, delPay: 0 }, csvRows = [];
+  const rowsHtml = days.map((day) => {
+    const sh = myShifts.filter((x) => x.work_date === day), tr = myTrips.filter((t) => sydDayOf(t.trip_started_at) === day);
+    if (!sh.length && !tr.length) return '';
+    const warn = [];
+    let shiftMin = 0, brk = 0; const shiftSpans = [];
+    for (const x of sh) {
+      const a = new Date(x.started_at).getTime(), b = x.ended_at ? new Date(x.ended_at).getTime() : null;
+      if (!b) { warn.push('Not clocked off — set the finish time'); continue; }
+      const m = (b - a) / 60000; shiftMin += m; shiftSpans.push([a, b]);
+      brk += x.break_minutes > 0 ? x.break_minutes : (m / 60 > Number(rates.break_after_hours) ? rates.unpaid_break_minutes : 0);
+    }
+    if (!sh.length) warn.push('No shift recorded — add the start and finish times');
+    const spans = [];
+    for (const t of tr) {
+      if (!t.trip_returned_at) { warn.push(`Trip to ${tripName(t)} has no “back” time`); continue; }
+      let a = new Date(t.trip_started_at).getTime(), b = new Date(t.trip_returned_at).getTime();
+      if (shiftSpans.length) { const lo = Math.min(...shiftSpans.map((x) => x[0])), hi = Math.max(...shiftSpans.map((x) => x[1]));
+        if (a < lo || b > hi) warn.push(`Trip to ${tripName(t)} is partly outside the shift`); a = Math.max(a, lo); b = Math.min(b, hi); }
+      spans.push([a, b]);
+    }
+    const tripMin = unionMinutes(spans), del = tr.filter((t) => t.status === 'delivered' && t.trip_returned_at).length, fail = tr.filter((t) => t.status !== 'delivered' && t.trip_returned_at).length;
+    const wh = Math.max(0, shiftMin - brk - tripMin);
+    const whPay = wh / 60 * Number(rates.hourly_rate || 0), delPay = del * Number(rates.delivery_fee || 0) + fail * Number(rates.failed_delivery_fee || 0);
+    Object.entries({ shift: shiftMin, brk, trip: tripMin, wh, del, fail, whPay, delPay }).forEach(([k, v]) => totals[k] += v);
+    csvRows.push([day, sh.map((x) => `${sydTimeOf(x.started_at)}-${x.ended_at ? sydTimeOf(x.ended_at) : '?'}`).join(' '), hrs(shiftMin), brk, hrs(tripMin), hrs(wh), del, fail,
+      rateSet ? whPay.toFixed(2) : '', rateSet ? delPay.toFixed(2) : '', rateSet ? (whPay + delPay).toFixed(2) : '', warn.join('; ')]);
+    return `<tr><td><strong>${new Date(day + 'T00:00').toLocaleDateString('en-AU', { weekday: 'short', day: 'numeric', month: 'short' })}</strong></td>
+      <td>${sh.map((x) => `<a href="#" data-shift="${x.id}">${sydTimeOf(x.started_at)}–${x.ended_at ? sydTimeOf(x.ended_at) : '?'}</a>`).join('<br>') || `<a href="#" data-add-shift="${day}">+ add shift</a>`}</td>
+      <td>${hmm(shiftMin)}</td><td>${brk ? brk + ' min' : '—'}</td>
+      <td>${hmm(tripMin)}<br><span class="muted" style="font-size:12px">${tr.map((t) => `<a href="#" data-trip="${esc(t.order_id)}">${esc(tripName(t))} ${sydTimeOf(t.trip_started_at)}–${t.trip_returned_at ? sydTimeOf(t.trip_returned_at) : '?'}${t.status !== 'delivered' && t.trip_returned_at ? ' (not delivered)' : ''}</a>`).join('<br>')}</span></td>
+      <td><strong>${hmm(wh)}</strong></td><td>${del}${fail ? ` <span class="muted">+${fail} failed</span>` : ''}</td>
+      <td>${rateSet ? money(whPay) : '—'}</td><td>${rateSet ? money(delPay) : '—'}</td><td><strong>${rateSet ? money(whPay + delPay) : '—'}</strong></td></tr>
+      ${warn.length ? `<tr><td></td><td colspan="9" class="error" style="font-size:12px">⚠ ${warn.map(esc).join(' · ')}</td></tr>` : ''}`;
+  }).join('');
+  tab.innerHTML = `
+    <div class="info-box" style="margin-bottom:16px">The driver clocks on and off in the driver app, and taps <strong>Start delivery</strong> / <strong>Back from delivery</strong> for each trip. Warehouse hours = shift − unpaid break − time out on deliveries, paid at the hourly rate. Each delivery is paid the flat fee. Click any time to correct it.</div>
+    <form class="form" id="rates" style="max-width:820px">
+      <div><label>Warehouse hourly rate ($)</label><input name="hourly_rate" type="number" min="0" step="0.01" value="${rates.hourly_rate ?? ''}" placeholder="e.g. 30.00"></div>
+      <div><label>Flat fee per delivery ($)</label><input name="delivery_fee" type="number" min="0" step="0.01" value="${rates.delivery_fee ?? ''}" placeholder="e.g. 40.00"></div>
+      <div><label>Fee for a failed delivery ($)</label><input name="failed_delivery_fee" type="number" min="0" step="0.01" value="${rates.failed_delivery_fee}"></div>
+      <div><label>Unpaid break (minutes) for shifts over <input name="break_after_hours" type="number" min="0" max="12" step="0.5" value="${rates.break_after_hours}" style="width:60px"> hours</label><input name="unpaid_break_minutes" type="number" min="0" max="120" value="${rates.unpaid_break_minutes}"></div>
+      <div class="full"><button class="btn">Save rates</button> <span class="muted">Only office logins can see these.${rates.updated_by ? ` Last changed by ${esc(rates.updated_by)}.` : ''}</span></div>
+    </form>
+    ${rateSet ? '' : '<p class="error">Enter the hourly rate and the delivery fee above to see pay amounts.</p>'}
+    <div class="run-top" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:18px 0 10px">
+      <button class="btn ghost" data-wk="-7">‹ Prev week</button><strong>Week of ${new Date(payWeek + 'T00:00').toLocaleDateString('en-AU', { day: 'numeric', month: 'long', year: 'numeric' })}</strong><button class="btn ghost" data-wk="7">Next week ›</button>
+      ${people.length > 1 ? `<select id="pay-driver">${people.map((d) => `<option value="${d.id}" ${d.id === payDriver ? 'selected' : ''}>${esc(nameOf(d))}</option>`).join('')}</select>` : people[0] ? `<span>Driver: <strong>${esc(nameOf(people[0]))}</strong></span>` : ''}
+      <button class="btn ghost" id="pay-csv">⬇ Download for payroll (CSV)</button></div>
+    ${!people.length ? '<p class="muted">No driver login yet — create one in the Staff tab.</p>' : `<div class="table-scroll"><table class="admin"><thead><tr><th>Day</th><th>Shift</th><th>Shift length</th><th>Unpaid break</th><th>Out on deliveries</th><th>Warehouse hours</th><th>Deliveries</th><th>Warehouse pay</th><th>Delivery pay</th><th>Day total</th></tr></thead><tbody>
+      ${rowsHtml || '<tr><td colspan="10" class="muted">Nothing recorded this week.</td></tr>'}
+      <tr style="border-top:2px solid var(--ink)"><td><strong>Week</strong></td><td></td><td>${hmm(totals.shift)}</td><td>${totals.brk ? totals.brk + ' min' : '—'}</td><td>${hmm(totals.trip)}</td><td><strong>${hmm(totals.wh)} (${hrs(totals.wh)} h)</strong></td><td>${totals.del}${totals.fail ? ` +${totals.fail} failed` : ''}</td>
+        <td>${rateSet ? money(totals.whPay) : '—'}</td><td>${rateSet ? money(totals.delPay) : '—'}</td><td><strong>${rateSet ? money(totals.whPay + totals.delPay) : '—'}</strong></td></tr>
+    </tbody></table></div>
+    <p><a href="#" data-add-shift="${sydToday() < end && sydToday() >= payWeek ? sydToday() : payWeek}">+ Add a shift</a> <span class="muted">(if the driver forgot to clock on)</span></p>`}`;
+  const $ = (q) => tab.querySelector(q);
+  $('#rates').onsubmit = async (e) => {
+    e.preventDefault(); const f = e.target, num = (n) => f.elements[n].value === '' ? null : Number(f.elements[n].value);
+    const { error } = await sb.from('driver_pay_rates').update({ hourly_rate: num('hourly_rate'), delivery_fee: num('delivery_fee'), failed_delivery_fee: num('failed_delivery_fee') || 0,
+      unpaid_break_minutes: num('unpaid_break_minutes') || 0, break_after_hours: num('break_after_hours') ?? 5, updated_at: new Date().toISOString(), updated_by: (await Auth.profile()).email }).eq('id', 1);
+    if (error) return alert(friendlyError(error)); toast('Rates saved'); renderDriverPay();
+  };
+  tab.querySelectorAll('[data-wk]').forEach((b) => b.onclick = () => { payWeek = addDays(payWeek, +b.dataset.wk); renderDriverPay(); });
+  const sel = $('#pay-driver'); if (sel) sel.onchange = () => { payDriver = sel.value; renderDriverPay(); };
+  const who = async () => (await Auth.profile()).email;
+  tab.querySelectorAll('[data-shift]').forEach((a) => a.onclick = async (e) => {
+    e.preventDefault(); const x = myShifts.find((y) => y.id === +a.dataset.shift);
+    const st = prompt('Clock-on time (e.g. 6:55am):', sydTimeOf(x.started_at)); if (st === null) return;
+    const en = prompt('Clock-off time (e.g. 4:30pm):', x.ended_at ? sydTimeOf(x.ended_at) : ''); if (en === null) return;
+    const br = prompt('Unpaid break in minutes (leave 0 to use the automatic break):', String(x.break_minutes)); if (br === null) return;
+    const a1 = sydStamp(x.work_date, st), b1 = en.trim() ? sydStamp(x.work_date, en) : null;
+    if (!a1 || (en.trim() && !b1)) return alert('Please type times like 6:55am or 16:30.');
+    const { error } = await sb.from('driver_shifts').update({ started_at: a1, ended_at: b1, break_minutes: Math.max(0, Math.min(600, parseInt(br, 10) || 0)), edited_by: await who() }).eq('id', x.id);
+    if (error) return alert(friendlyError(error)); toast('Shift updated'); renderDriverPay();
+  });
+  tab.querySelectorAll('[data-add-shift]').forEach((a) => a.onclick = async (e) => {
+    e.preventDefault(); if (!payDriver) return;
+    const day = prompt('Date (YYYY-MM-DD):', a.dataset.addShift); if (!day || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return;
+    const st = prompt('Clock-on time (e.g. 7:00am):'); if (!st) return; const en = prompt('Clock-off time (e.g. 4:30pm):'); if (!en) return;
+    const a1 = sydStamp(day, st), b1 = sydStamp(day, en); if (!a1 || !b1 || b1 <= a1) return alert('Please type times like 7:00am and 4:30pm (finish after start).');
+    const { error } = await sb.from('driver_shifts').insert({ driver_id: payDriver, work_date: day, started_at: a1, ended_at: b1, edited_by: await who() });
+    if (error) return alert(friendlyError(error)); toast('Shift added'); renderDriverPay();
+  });
+  tab.querySelectorAll('[data-trip]').forEach((a) => a.onclick = async (e) => {
+    e.preventDefault(); const t = myTrips.find((y) => y.order_id === a.dataset.trip), day = sydDayOf(t.trip_started_at);
+    const st = prompt(`Trip to ${tripName(t)} — left at:`, sydTimeOf(t.trip_started_at)); if (st === null) return;
+    const en = prompt('Back at:', t.trip_returned_at ? sydTimeOf(t.trip_returned_at) : ''); if (en === null) return;
+    const a1 = sydStamp(day, st), b1 = en.trim() ? sydStamp(day, en) : null;
+    if (!a1 || (en.trim() && (!b1 || b1 <= a1))) return alert('Please type times like 9:15am (back after leaving).');
+    const { error } = await sb.from('order_status').update({ trip_started_at: a1, trip_returned_at: b1, updated_at: new Date().toISOString() }).eq('order_id', t.order_id);
+    if (error) return alert(friendlyError(error)); toast('Trip times updated'); renderDriverPay();
+  });
+  const csv = $('#pay-csv'); if (csv) csv.onclick = () => {
+    const lines = [['Date', 'Shift', 'Shift hours', 'Unpaid break (min)', 'Delivery hours', 'Warehouse hours', 'Deliveries', 'Failed deliveries', 'Warehouse pay', 'Delivery pay', 'Total', 'Check'], ...csvRows];
+    lines.push(['Week total', '', hrs(totals.shift), totals.brk, hrs(totals.trip), hrs(totals.wh), totals.del, totals.fail, rateSet ? totals.whPay.toFixed(2) : '', rateSet ? totals.delPay.toFixed(2) : '', rateSet ? (totals.whPay + totals.delPay).toFixed(2) : '', '']);
+    const blob = new Blob([lines.map((r) => r.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\n')], { type: 'text/csv' });
+    const a2 = document.createElement('a'); a2.href = URL.createObjectURL(blob); a2.download = `driver-pay-${payWeek}.csv`; a2.click();
+  };
 }
 
 /* ================= Promotions ================= */
