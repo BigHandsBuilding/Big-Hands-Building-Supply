@@ -18,7 +18,7 @@ const Auth = {
 // Turn database/auth errors into plain messages.
 function friendlyError(e) {
   const m = (e && (e.message || e.error_description)) || String(e);
-  if (/Invalid login credentials/i.test(m)) return 'Email or password is incorrect.';
+  if (/Invalid login credentials/i.test(m)) return 'Email/username or password is incorrect.';
   if (/Email not confirmed/i.test(m)) return 'Please confirm your email first — check your inbox for the link we sent.';
   if (/User already registered/i.test(m)) return 'An account with this email already exists. Try logging in instead.';
   if (/rate limit/i.test(m)) return 'Too many attempts. Please wait a few minutes and try again.';
@@ -27,6 +27,7 @@ function friendlyError(e) {
 }
 
 // Login / sign-up form. Calls onDone() after a successful login.
+const STAFF_LOGIN_DOMAIN = '@staff.bighandsbuildingsupplies.com.au';
 function renderLogin(el, { title = 'Log in to your account', intro = '', onDone } = {}) {
   el.innerHTML = `
     <div class="contact-card" style="max-width:520px;margin:0 auto">
@@ -40,7 +41,7 @@ function renderLogin(el, { title = 'Log in to your account', intro = '', onDone 
       <form class="form" id="auth-form" style="grid-template-columns:1fr">
         <div class="su" hidden><label for="a-name">Full name</label><input id="a-name" autocomplete="name"></div>
         <div class="su" hidden><label for="a-phone">Phone</label><input id="a-phone" type="tel" autocomplete="tel"></div>
-        <div><label for="a-email">Email</label><input id="a-email" type="email" required autocomplete="email"></div>
+        <div><label for="a-email" id="a-email-label">Email or username</label><input id="a-email" type="text" required autocomplete="username" autocapitalize="none" spellcheck="false"></div>
         <div class="pw"><label for="a-pass">Password</label><input id="a-pass" type="password" minlength="6" required autocomplete="current-password"></div>
         <p id="a-msg" class="error" style="margin:0"></p>
         <button class="btn" id="a-btn">Log in</button>
@@ -56,12 +57,16 @@ function renderLogin(el, { title = 'Log in to your account', intro = '', onDone 
     $('#a-name').required = mode === 'signup';
     $('#a-pass').autocomplete = mode === 'signup' ? 'new-password' : 'current-password';
     $('#a-btn').textContent = { login: 'Log in', signup: 'Create account', reset: 'Email me a reset link' }[mode];
+    $('#a-email-label').textContent = mode === 'login' ? 'Email or username' : 'Email';
     $('#a-msg').textContent = ''; $('#a-msg').className = 'error';
   });
   $('#auth-form').onsubmit = async (e) => {
     e.preventDefault();
     const btn = $('#a-btn'), msg = $('#a-msg'), label = btn.textContent;
-    const email = $('#a-email').value.trim(), password = $('#a-pass').value;
+    const typed = $('#a-email').value.trim(), password = $('#a-pass').value;
+    // Staff without an email (e.g. the driver) log in with a username, which maps to an internal address.
+    const email = mode === 'login' && !typed.includes('@') ? typed.toLowerCase() + STAFF_LOGIN_DOMAIN : typed;
+    if (mode !== 'login' && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(typed)) { $('#a-msg').textContent = 'Please enter a valid email address.'; return; }
     btn.disabled = true; btn.textContent = 'Please wait…'; msg.textContent = ''; msg.className = 'error';
     try {
       if (mode === 'login') {

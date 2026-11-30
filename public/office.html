@@ -514,7 +514,7 @@ async function renderStaff() {
   tab.innerHTML = 'Loading…';
   const [{ data: roles, error }, { data: profiles }, s] = await Promise.all([
     sb.from('staff_roles').select('*').order('added_at'),
-    sb.from('profiles').select('email, full_name, phone, created_at').eq('role', 'admin'),
+    sb.from('profiles').select('email, full_name, phone, created_at').in('role', ['admin', 'driver']),
     Auth.session(),
   ]);
   if (seq !== tabSeq) return;
@@ -522,19 +522,42 @@ async function renderStaff() {
   const me = (s.user.email || '').toLowerCase();
   const byEmail = Object.fromEntries((profiles || []).map((p) => [p.email, p]));
   const staff = roles.filter((r) => r.role === 'admin' || r.role === 'driver');
+  const DOMAIN = '@staff.bighandsbuildingsupplies.com.au';
+  const isUser = (email) => email.endsWith(DOMAIN), uname = (email) => email.slice(0, -DOMAIN.length);
   tab.innerHTML = `
     <form class="form" id="add-staff" style="max-width:640px">
       <div><label for="s-email">Staff member’s email</label><input id="s-email" type="email" required placeholder="name@bighandsbuildingsupplies.com.au"></div>
       <div><label for="s-role">Login type</label><select id="s-role"><option value="admin">Office (full dashboard)</option><option value="driver">Delivery driver (run sheet only)</option></select></div>
       <div class="full"><button class="btn">Add staff member</button> <span class="muted">They then click <strong>Create account</strong> at <a href="/account">/account</a> with this email (or log out and back in if they already have an account).</span></div>
     </form>
-    <div class="table-scroll" style="margin-top:20px"><table class="admin"><thead><tr><th>Email</th><th>Name</th><th>Login</th><th></th></tr></thead><tbody>
-      ${staff.map((r) => { const p = byEmail[r.email]; return `<tr><td>${esc(r.email)}${r.email === me ? ' <span class="muted">(you)</span>' : ''}<br><span class="muted" style="font-size:12px">${r.role === 'driver' ? '🚚 Driver — sees /driver only' : 'Office'}</span></td>
+    <form class="form" id="add-user" style="max-width:640px;margin-top:18px;border-top:1px solid var(--line);padding-top:14px">
+      <div class="full"><strong>Or create a username login</strong> <span class="muted">— for staff without an email, e.g. the delivery driver. They log in with the username and password, no email needed.</span></div>
+      <div><label for="u-name">Username</label><input id="u-name" required placeholder="e.g. driver" autocapitalize="none" spellcheck="false" pattern="[A-Za-z0-9][A-Za-z0-9._\-]{2,29}" title="3–30 letters or numbers, no spaces"></div>
+      <div><label for="u-full">Their name <span class="muted">(optional)</span></label><input id="u-full" placeholder="e.g. Sam"></div>
+      <div><label for="u-pass">Password <span class="muted">(at least 8 characters)</span></label><input id="u-pass" type="text" minlength="8" required autocomplete="off"></div>
+      <div><label for="u-role">Login type</label><select id="u-role"><option value="driver">Delivery driver (run sheet only)</option><option value="admin">Office (full dashboard)</option></select></div>
+      <div class="full"><button class="btn">Create login</button> <span class="muted">Give them the username and password. They can start straight away.</span></div>
+    </form>
+    <div class="table-scroll" style="margin-top:20px"><table class="admin"><thead><tr><th>Login</th><th>Name</th><th>Status</th><th></th></tr></thead><tbody>
+      ${staff.map((r) => { const p = byEmail[r.email]; return `<tr><td>${isUser(r.email) ? `👤 <strong>${esc(uname(r.email))}</strong> <span class="muted">(username)</span>` : esc(r.email)}${r.email === me ? ' <span class="muted">(you)</span>' : ''}<br><span class="muted" style="font-size:12px">${r.role === 'driver' ? '🚚 Driver — sees /driver only' : 'Office'}</span></td>
         <td>${p ? esc(p.full_name || '') + (p.phone ? '<br>' + esc(p.phone) : '') : ''}</td>
         <td>${p ? '<span class="status paid">Active</span>' : '<span class="status due">Not signed up yet</span>'}<br><span class="muted">Added ${new Date(r.added_at).toLocaleDateString('en-AU')}</span></td>
-        <td>${r.email === me ? '<span class="muted">—</span>' : `<button class="remove" data-remove-staff="${esc(r.email)}">Remove</button>`}</td></tr>`; }).join('')}
+        <td>${r.email === me ? '<span class="muted">—</span>' : `${isUser(r.email) ? `<button class="remove" data-reset-user="${esc(uname(r.email))}">Reset password</button> ` : ''}<button class="remove" data-remove-staff="${esc(r.email)}">Remove</button>`}</td></tr>`; }).join('')}
     </tbody></table></div>
     <p class="muted">Office staff can see all orders, customers, enquiries and installer jobs, and add or remove other staff and tradies. You can’t remove your own access.</p>`;
+  document.getElementById('add-user').onsubmit = async (e) => {
+    e.preventDefault();
+    const { data, error } = await sb.rpc('create_username_login', { p_username: document.getElementById('u-name').value, p_password: document.getElementById('u-pass').value,
+      p_role: document.getElementById('u-role').value, p_full_name: document.getElementById('u-full').value });
+    if (error) return alert(friendlyError(error));
+    alert(`Login created.\n\nUsername: ${data}\nPassword: ${document.getElementById('u-pass').value}\n\nThey log in at the website with these (no email needed). Note the password down now — it isn’t shown again.`);
+    renderStaff();
+  };
+  tab.querySelectorAll('[data-reset-user]').forEach((b) => b.onclick = async () => {
+    const pw = prompt(`New password for ${b.dataset.resetUser} (at least 8 characters):`); if (!pw) return;
+    const { error } = await sb.rpc('set_username_password', { p_username: b.dataset.resetUser, p_password: pw });
+    error ? alert(friendlyError(error)) : alert(`Password changed for ${b.dataset.resetUser}.`);
+  });
   document.getElementById('add-staff').onsubmit = async (e) => {
     e.preventDefault();
     const email = document.getElementById('s-email').value.trim().toLowerCase();
@@ -551,8 +574,8 @@ async function renderStaff() {
     const email = b.dataset.removeStaff;
     if (email === me) return;
     if ((roles.find((r) => r.email === email) || {}).role === 'admin' && staff.filter((r) => r.role === 'admin').length <= 1) return alert('There must be at least one office login.');
-    if (!confirm(`Remove office access for ${email}? Their account becomes a normal customer account.`)) return;
-    const { error } = await sb.from('staff_roles').delete().eq('email', email);
+    if (!confirm(isUser(email) ? `Remove the login “${uname(email)}”? It will stop working straight away.` : `Remove office access for ${email}? Their account becomes a normal customer account.`)) return;
+    const { error } = isUser(email) ? await sb.rpc('remove_username_login', { p_username: uname(email) }) : await sb.from('staff_roles').delete().eq('email', email);
     if (error) alert(friendlyError(error)); renderStaff();
   });
 }
