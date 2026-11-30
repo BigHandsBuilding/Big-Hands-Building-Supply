@@ -1,6 +1,6 @@
 // Offline support for the driver app (/driver). Pages and files are fetched fresh when there's signal and
 // fall back to the last saved copy when there isn't. The delivery list itself is saved by the page.
-const CACHE = 'bh-driver-v9';
+const CACHE = 'bh-driver-v10';
 const FILES = ['/driver', '/styles.css', '/app.js', '/auth.js', '/vendor/supabase.js', '/img/logo.png', '/img/icon-192.png', '/driver.webmanifest'];
 
 self.addEventListener('install', (e) => {

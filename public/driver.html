@@ -38,7 +38,7 @@
   .tag{display:inline-block;background:#eef6fb;border:1px solid #b9dcee;border-radius:4px;padding:1px 6px;font-size:12px;color:#0b5c84}
   .tag.ex{background:#fff4d6;border-color:#e9b949;color:#7a5200}
   .shiftbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;border:1px solid var(--line);border-radius:6px;padding:8px 10px;margin:0 0 12px;font-weight:600}
-  .shiftbar.on{background:#eaf6ec;border-color:#9fd3a9}.shiftbar.off{background:#fff8e1;border-color:#e9b949}
+  .shiftbar.on{background:#eaf6ec;border-color:#9fd3a9}.shiftbar.nudge{background:#fff4d6;border-color:#e9b949}.shiftbar.off{background:#fff8e1;border-color:#e9b949}
   .shiftbar .btn{padding:8px 14px;font-size:14px;margin-left:auto}
   .signbtn{margin:8px 0;padding:12px;font-size:16px;background:#fff;color:var(--brand);border:2px solid var(--brand)}
   .signed{background:#eaf6ec;border:1px solid #9fd3a9;border-radius:6px;padding:8px 10px;margin:8px 0;font-weight:600}
@@ -131,7 +131,16 @@ async function loadShift() {
 function shiftHtml() {
   if (viewOnly || date !== syd()) return '';
   const on = shift && !shift.ended_at, today = shift && new Intl.DateTimeFormat('en-CA', { timeZone: 'Australia/Sydney' }).format(new Date(shift.started_at)) === syd();
-  if (on) return `<div class="shiftbar on">🟢 On shift since ${hm(shift.started_at)} (${dur(shift.started_at, Date.now())})${shift.pending ? ' · will send when back online' : ''} <button class="btn ghost" id="clock-off">Clock off</button></div>`;
+  if (on) {
+    // Nudge to clock off once every stop today is finished, or after closing time — so pay isn't left running overnight.
+    const stops = (data && data.stops) || [], allBack = stops.length && stops.every((x) => x.delivered || x.tripReturnedAt);
+    const sydMin = (() => { const [h, m] = new Date().toLocaleTimeString('en-GB', { timeZone: 'Australia/Sydney', hour12: false }).split(':').map(Number); return h * 60 + m; })();
+    const dow = new Date(syd() + 'T12:00:00Z').getUTCDay(), closeMin = dow === 6 ? 13 * 60 + 30 : 16 * 60 + 30;
+    const nudge = allBack || sydMin >= closeMin;
+    return `<div class="shiftbar on${nudge ? ' nudge' : ''}">🟢 On shift since ${hm(shift.started_at)} (${dur(shift.started_at, Date.now())})${shift.pending ? ' · will send when back online' : ''}
+      ${nudge ? `<span style="flex-basis:100%;font-weight:700;color:#7a5200">${allBack ? '✅ All today’s deliveries are done.' : '⏰ It’s past closing time.'} All done for today? Clock off.</span>` : ''}
+      <button class="btn${nudge ? '' : ' ghost'}" id="clock-off">Clock off</button></div>`;
+  }
   if (today && shift.ended_at) return `<div class="shiftbar">Shift ${hm(shift.started_at)}–${hm(shift.ended_at)} (${dur(shift.started_at, shift.ended_at)}). <a href="#" id="clock-reopen">Clocked off by mistake? Reopen</a></div>`;
   return `<div class="shiftbar off">⚪ Not clocked on <button class="btn" id="clock-on">▶ Clock on</button></div>`;
 }
