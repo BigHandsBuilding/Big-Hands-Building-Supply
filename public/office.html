@@ -26,8 +26,8 @@ async function start() {
   if (!me || me.role !== 'admin') { root.innerHTML = '<p>This page is for Big Hands office staff only. <a href="/account">Go to my account</a></p>'; return; }
   const { data } = await sb.from('settings').select('key, value');
   settings = Object.fromEntries((data || []).map((r) => [r.key, r.value]));
-  root.innerHTML = `<div class="tabs"><button data-tab="orders" class="active">Orders</button><button data-tab="enquiries">Enquiries</button><button data-tab="customers">Customers</button><button data-tab="jobs">Installer jobs</button><button data-tab="tradies">Tradies</button><button data-tab="promotions">Promotions</button><button data-tab="gallery">Gallery</button><button data-tab="staff">Staff</button><button data-tab="settings">Settings</button></div><div id="tab"></div>`;
-  const tabs = { orders: renderOrders, enquiries: renderEnquiries, customers: renderCustomers, jobs: renderJobs, tradies: renderTradies, promotions: renderPromotions, gallery: renderGallery, staff: renderStaff, settings: renderSettings };
+  root.innerHTML = `<div class="tabs"><button data-tab="orders" class="active">Orders</button><button data-tab="enquiries">Enquiries</button><button data-tab="deliveries">Deliveries</button><button data-tab="customers">Customers</button><button data-tab="jobs">Installer jobs</button><button data-tab="tradies">Tradies</button><button data-tab="promotions">Promotions</button><button data-tab="gallery">Gallery</button><button data-tab="staff">Staff</button><button data-tab="settings">Settings</button></div><div id="tab"></div>`;
+  const tabs = { orders: renderOrders, enquiries: renderEnquiries, deliveries: renderDeliveries, customers: renderCustomers, jobs: renderJobs, tradies: renderTradies, promotions: renderPromotions, gallery: renderGallery, staff: renderStaff, settings: renderSettings };
   root.querySelectorAll('[data-tab]').forEach((b) => b.onclick = () => {
     root.querySelectorAll('[data-tab]').forEach((x) => x.classList.toggle('active', x === b));
     currentTab = b.dataset.tab; tabs[b.dataset.tab]();
@@ -175,7 +175,7 @@ async function renderOrders({ quiet = false } = {}) {
             return r.packed_at ? `<br><span class="muted" style="font-size:12px">📦 Packed${r.packed_by ? ' by ' + esc(r.packed_by) : ''} ${new Date(r.packed_at).toLocaleString('en-AU', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}</span>`
               : d ? `<br><span style="font-size:12px;color:#b26a00;font-weight:600">📦 Packing ${d}/${n}</span>` : ''; })()}
           ${statusById[o.id] && statusById[o.id].packing_note ? `<br><span class="error" style="font-size:12px">⚠ Packing: ${esc(statusById[o.id].packing_note)}</span>` : ''}
-          ${statusById[o.id] && statusById[o.id].delivered_at ? `<br><span class="muted" style="font-size:12px">🚚 Delivered ${new Date(statusById[o.id].delivered_at).toLocaleString('en-AU', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}</span>` : ''}
+          ${statusById[o.id] && statusById[o.id].delivered_at ? `<br><span class="muted" style="font-size:12px">🚚 Delivered ${new Date(statusById[o.id].delivered_at).toLocaleString('en-AU', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}</span>${statusById[o.id].pod_path ? ` <a href="#" data-pod="${esc(statusById[o.id].pod_path)}" style="font-size:12px">📷 photo</a>` : ''}` : ''}
           ${statusById[o.id] && statusById[o.id].driver_note && st(o) !== 'delivered' ? `<br><span class="error" style="font-size:12px">⚠ Driver: ${esc(statusById[o.id].driver_note)}</span>` : ''}</td>
         <td><button class="btn" style="padding:8px 12px;font-size:13px" data-print="${o.id}">🖨 Packing list</button>${o.cancelled ? '' : `<br><button class="btn ghost" style="padding:6px 12px;font-size:13px;margin-top:6px" data-edit="${o.id}">✏️ Edit order</button>
           <br><button class="btn ghost" style="padding:6px 12px;font-size:13px;margin-top:6px" data-myobcopy="${o.id}">📋 Copy for MYOB</button>
@@ -601,6 +601,77 @@ async function renderStaff() {
     if (!confirm(isUser(email) ? `Remove the login “${uname(email)}”? It will stop working straight away.` : `Remove office access for ${email}? Their account becomes a normal customer account.`)) return;
     const { error } = isUser(email) ? await sb.rpc('remove_username_login', { p_username: uname(email) }) : await sb.from('staff_roles').delete().eq('email', email);
     if (error) alert(friendlyError(error)); renderStaff();
+  });
+}
+
+/* ================= Deliveries booked in the Outlook calendar ================= */
+// The hourly sync copies "Inv45740/Chatswood Westfield" calendar bookings here. The calendar only has the invoice
+// number and suburb, so the office adds the rest for the driver. The sync never overwrites what's typed here.
+async function showPod(path) {
+  const { data, error } = await sb.storage.from('deliveries').createSignedUrl(path, 600);
+  if (error) return alert(friendlyError(error));
+  window.open(data.signedUrl, '_blank', 'noopener');
+}
+document.addEventListener('click', (e) => { const a = e.target.closest('[data-pod]'); if (!a) return; e.preventDefault(); showPod(a.dataset.pod); });
+const sydTimeOf = (iso) => new Date(iso).toLocaleTimeString('en-AU', { timeZone: 'Australia/Sydney', hour: 'numeric', minute: '2-digit' }).replace(/\s/g, '').toLowerCase();
+const sydDayOf = (iso) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Australia/Sydney' }).format(new Date(iso));
+const itemsToText = (items) => (items || []).map((i) => `${i.quantity} x ${i.description}`).join('\n');
+function textToItems(t) {
+  return String(t).split('\n').map((l) => l.trim()).filter(Boolean).slice(0, 60).map((l) => {
+    const m = l.match(/^(\d{1,4})\s*[x×*]\s*(.+)$/i);
+    return m ? { quantity: +m[1], description: m[2].slice(0, 200), sku: '' } : { quantity: 1, description: l.slice(0, 200), sku: '' };
+  });
+}
+async function renderDeliveries() {
+  const tab = document.getElementById('tab'), seq = ++tabSeq;
+  tab.innerHTML = 'Loading…';
+  const from = new Date(Date.now() - 2 * 864e5).toISOString(), to = new Date(Date.now() + 21 * 864e5).toISOString();
+  const { data: rows, error } = await sb.from('calendar_deliveries').select('*').gte('starts_at', from).lt('starts_at', to).order('starts_at');
+  if (seq !== tabSeq) return;
+  if (error) { tab.innerHTML = `<p class="error">${esc(friendlyError(error))}</p>`; return; }
+  const ids = rows.map((r) => 'cal:' + r.event_id);
+  const { data: sts } = ids.length ? await sb.from('order_status').select('*').in('order_id', ids) : { data: [] };
+  if (seq !== tabSeq) return;
+  const stOf = Object.fromEntries((sts || []).map((x) => [x.order_id, x]));
+  const today = sydToday();
+  const state = (r) => { const x = stOf['cal:' + r.event_id] || {};
+    if (r.cancelled) return '<span class="status">Cancelled in calendar</span>';
+    if (x.status === 'delivered') return `<span class="status paid">Delivered ${x.delivered_at ? sydTimeOf(x.delivered_at) : ''}</span>${x.pod_path ? ` <a href="#" data-pod="${esc(x.pod_path)}">📷 photo</a>` : ''}`;
+    const n = (r.items && r.items.length) || 1, d = new Set(x.packed_items || []).size;
+    return (x.packed_at ? '<span class="status paid">Packed</span>' : d ? `<span class="status due">Packing ${Math.min(d, n)}/${n}</span>` : '<span class="status due">Not packed</span>') +
+      (x.driver_note ? `<br><span class="error" style="font-size:12px">⚠ Driver: ${esc(x.driver_note)}</span>` : '') + (x.packing_note ? `<br><span class="error" style="font-size:12px">⚠ Packing: ${esc(x.packing_note)}</span>` : ''); };
+  const missing = (r) => !r.cancelled && (stOf['cal:' + r.event_id] || {}).status !== 'delivered' && sydDayOf(r.starts_at) >= today && (!r.address && !r.location || !r.phone);
+  let lastDay = '';
+  tab.innerHTML = `
+    <div class="info-box" style="margin-bottom:16px">These are the deliveries booked in the Outlook calendar (subject like <strong>Inv45740/Chatswood Westfield</strong>). They appear on the driver’s app automatically, checked every hour. The calendar only gives the invoice number and suburb, so fill in the street address, phone and anything to collect here. If you leave the packing list blank, the driver packs from the MYOB invoice.
+    ${rows.filter(missing).length ? `<br><strong>${rows.filter(missing).length} upcoming booking${rows.filter(missing).length === 1 ? ' is' : 's are'} missing an address or phone number.</strong>` : ''}</div>
+    ${rows.length ? rows.map((r) => { const day = sydDayOf(r.starts_at), head = day !== lastDay ? `<h3 style="margin:22px 0 8px">${new Date(day + 'T00:00').toLocaleDateString('en-AU', { weekday: 'long', day: 'numeric', month: 'long' })}${day === today ? ' (today)' : ''}</h3>` : ''; lastDay = day;
+      return `${head}<details class="stop-card" style="border:1px solid var(--line);border-radius:6px;padding:10px 12px;margin-bottom:8px;background:#fff${r.cancelled ? ';opacity:.5' : ''}" ${missing(r) && day <= today ? 'open' : ''}>
+        <summary style="cursor:pointer"><strong>${sydTimeOf(r.starts_at)}${r.ends_at ? '–' + sydTimeOf(r.ends_at) : ''}</strong> · ${esc(r.subject)}${r.is_example ? ' <span class="status due">Example</span>' : ''}
+          ${r.customer_name ? ' · ' + esc(r.customer_name) : ''} ${missing(r) ? '<span class="status due">Needs address/phone</span>' : ''} · ${state(r)}</summary>
+        <form class="form" data-cal="${esc(r.event_id)}" style="margin-top:10px">
+          <div><label>Customer name</label><input name="customer_name" maxlength="100" value="${esc(r.customer_name || '')}"></div>
+          <div><label>Phone</label><input name="phone" maxlength="40" value="${esc(r.phone || '')}"></div>
+          <div class="full"><label>Street address <span class="muted">(calendar says: ${esc(r.location || r.suburb || '—')})</span></label><input name="address" maxlength="300" value="${esc(r.address || '')}" placeholder="e.g. 10 Smith St, ${esc(r.suburb || 'Suburb')} NSW 2000"></div>
+          <div><label>Amount to collect ($, blank = check MYOB invoice)</label><input name="collect_amount" type="number" min="0" step="0.01" value="${r.collect_amount ?? ''}"></div>
+          <div class="full"><label>Notes for the driver</label><input name="notes" maxlength="500" value="${esc(r.notes || '')}"></div>
+          <div class="full"><label>Packing list <span class="muted">(optional, one per line, e.g. “6 x Twinwall sheet 3.6m opal”)</span></label><textarea name="items" rows="3">${esc(itemsToText(r.items))}</textarea></div>
+          <div class="full"><button class="btn">Save</button>${r.is_example ? ` <button type="button" class="remove" data-del-ex="${esc(r.event_id)}">Delete this example</button>` : ''}</div>
+        </form></details>`; }).join('') : '<p class="muted">No calendar deliveries in the next three weeks yet. They’re copied from Outlook every hour during business hours.</p>'}`;
+  tab.querySelectorAll('[data-cal]').forEach((f) => f.onsubmit = async (e) => {
+    e.preventDefault();
+    const v = (n) => f.elements[n].value.trim();
+    const patch = { customer_name: v('customer_name') || null, phone: v('phone') || null, address: v('address') || null, notes: v('notes') || null,
+      collect_amount: v('collect_amount') === '' ? null : Number(v('collect_amount')), items: textToItems(f.elements.items.value) };
+    if (!patch.items.length) patch.items = null;
+    const { error } = await sb.from('calendar_deliveries').update(patch).eq('event_id', f.dataset.cal);
+    if (error) return alert(friendlyError(error));
+    toast('Saved — the driver’s app shows it now'); renderDeliveries();
+  });
+  tab.querySelectorAll('[data-del-ex]').forEach((b) => b.onclick = async () => {
+    if (!confirm('Delete this example delivery?')) return;
+    const { error } = await sb.from('calendar_deliveries').delete().eq('event_id', b.dataset.delEx);
+    if (error) return alert(friendlyError(error)); toast('Example deleted'); renderDeliveries();
   });
 }
 

@@ -34,6 +34,9 @@
   /* Opened from the home-screen icon: just the run, no shop header. */
   @media (display-mode: standalone){ header.site,.notice-bar{display:none!important} .page-head{padding-top:calc(14px + env(safe-area-inset-top))} }
   .offline{background:#fff4d6;border:1px solid #e9b949;border-radius:6px;padding:8px 10px;margin:0 0 12px;font-size:14px}
+  .slot{display:inline-block;background:#127fb5;color:#fff;border-radius:4px;padding:2px 8px;font-weight:700;font-size:15px}
+  .tag{display:inline-block;background:#eef6fb;border:1px solid #b9dcee;border-radius:4px;padding:1px 6px;font-size:12px;color:#0b5c84}
+  .tag.ex{background:#fff4d6;border-color:#e9b949;color:#7a5200}
   .install{background:#eef6fb;border:1px solid #b9dcee;border-radius:6px;padding:10px 12px;margin:0 0 12px;font-size:14px}
   @media print{ header.site,footer.site,.run-top,.acts,.done-bar,.no-print{display:none!important} .stop{break-inside:avoid;opacity:1!important} }
 </style>
@@ -130,6 +133,37 @@ async function update(item, okMsg, reload = true) {
   if (reload) load(true);
 }
 
+/* ---------- Proof-of-delivery photo (goods at the drop-off spot). Only the office and driver can see it. ---------- */
+function shrinkPhoto(file, max = 1280) {
+  return new Promise((resolve, reject) => {
+    const img = new Image(), url = URL.createObjectURL(file);
+    img.onload = () => { const k = Math.min(1, max / Math.max(img.width, img.height)), c = document.createElement('canvas');
+      c.width = Math.round(img.width * k); c.height = Math.round(img.height * k); c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); URL.revokeObjectURL(url);
+      c.toBlob((bl) => bl ? resolve(bl) : reject(new Error('Could not read the photo')), 'image/jpeg', 0.8); };
+    img.onerror = () => reject(new Error('That file isn’t a photo')); img.src = url;
+  });
+}
+function takePhoto(id, markDelivered) {
+  const inp = document.createElement('input'); inp.type = 'file'; inp.accept = 'image/*'; inp.capture = 'environment';
+  inp.onchange = async () => {
+    const f = inp.files[0]; if (!f) return;
+    if (!navigator.onLine) { if (markDelivered) update({ kind: 'deliver', id, delivered: true }, null); return toast('No signal — marked delivered, but the photo couldn’t be sent. Tap “Add photo” later.'); }
+    toast('Sending photo…');
+    try {
+      const blob = await shrinkPhoto(f), path = `${date}/${id.replace(/[^A-Za-z0-9._:-]/g, '_').slice(0, 100)}-${Date.now()}.jpg`;
+      const up = await sb.storage.from('deliveries').upload(path, blob, { contentType: 'image/jpeg' });
+      if (up.error) throw up.error;
+      const { error } = await sb.rpc('set_delivery_photo', { p_order_id: id, p_path: path }); if (error) throw error;
+      if (markDelivered) await update({ kind: 'deliver', id, delivered: true }, 'Delivered — photo saved for the office');
+      else { toast('Photo saved for the office'); load(true); }
+    } catch (e) {
+      if (markDelivered) update({ kind: 'deliver', id, delivered: true }, null);
+      alert('The photo didn’t send (' + (e.message || e) + ').' + (markDelivered ? ' The delivery is still marked delivered — tap “Add photo” to try again.' : ''));
+    }
+  };
+  inp.click();
+}
+
 /* ---------- Screens ---------- */
 function tabsHtml() {
   return `<div class="tabs no-print" style="margin-bottom:12px"><button data-view="run" class="${view === 'run' ? 'active' : ''}">🚚 Delivery run</button><button data-view="pack" class="${view === 'pack' ? 'active' : ''}">📦 Pack orders</button></div>`;
@@ -161,12 +195,14 @@ function drawRun() {
     ${collectTotal > 0 ? `<div class="collect">💵 Collect ${money(collectTotal)} in total today (see each stop)</div>` : ''}
     ${unscheduled ? `<p class="muted no-print">${unscheduled} delivery order${unscheduled === 1 ? ' has' : 's have'} no delivery date yet — the office sets dates on the order desk.</p>` : ''}
     ${stops.map((s, i) => stopHtml(s, i)).join('') || '<p>No deliveries booked for this day.</p>'}
-    <p class="muted no-print" style="margin-top:24px">Stops are in driving order from the warehouse. Ticks are shared with the office. <a href="#" onclick="Auth.signOut();return false">Log out</a></p>`;
+    <p class="muted no-print" style="margin-top:24px">Booked time slots first, in time order; website orders without a time are fitted in where they add the least driving. Ticks are shared with the office. <a href="#" onclick="Auth.signOut();return false">Log out</a></p>`;
   bindCommon();
   root.querySelectorAll('[data-day]').forEach((b) => b.onclick = () => { const x = new Date(date + 'T12:00'); x.setDate(x.getDate() + +b.dataset.day); go(x.toISOString().slice(0, 10)); });
   root.querySelector('#day').onchange = (e) => go(e.target.value);
   root.querySelector('#today').onclick = () => go(syd());
   root.querySelectorAll('[data-done]').forEach((b) => b.onclick = () => update({ kind: 'deliver', id: b.dataset.done, delivered: true }, 'Marked delivered — the office can see it'));
+  root.querySelectorAll('[data-photo-done]').forEach((b) => b.onclick = () => takePhoto(b.dataset.photoDone, true));
+  root.querySelectorAll('[data-photo]').forEach((b) => b.onclick = () => takePhoto(b.dataset.photo, false));
   root.querySelectorAll('[data-undo]').forEach((b) => b.onclick = () => update({ kind: 'deliver', id: b.dataset.undo, delivered: false }, 'Undone'));
   root.querySelectorAll('[data-fail]').forEach((b) => b.onclick = () => {
     const note = prompt('What happened? (e.g. nobody home, access blocked) — the office will see this'); if (note === null) return;
@@ -180,17 +216,18 @@ function itemsHtml(o) {
 }
 function stopHtml(s, i) {
   return `<div class="stop ${s.delivered ? 'done' : ''}">
-    <h2><span class="num">${i + 1}</span><span>${esc(s.name || 'Customer')}</span><span class="muted" style="font-size:13px">#${esc(s.reference)}</span></h2>
-    <div class="addr">📍 ${esc(s.address || 'Address not given — call the customer')}${s.legKm ? ` <span class="muted" style="font-size:13px">· about ${s.legKm} km from the last stop</span>` : ''}</div>
+    <h2><span class="num">${i + 1}</span><span>${esc(s.name || 'Customer')}</span><span class="muted" style="font-size:13px">${s.booked ? '' : '#'}${esc(s.reference)}</span></h2>
+    <div>${s.window ? `<span class="slot">🕒 ${esc(s.window)}</span> ` : ''}${s.example ? '<span class="tag ex">Example — practice only</span> ' : s.booked ? '<span class="tag">From the calendar</span> ' : '<span class="tag">Website order</span> '}</div>
+    <div class="addr">📍 ${esc(s.address || 'Address not given — call the customer')}${s.addressIsSuburb ? ' <span class="error" style="font-size:13px">(suburb only — call for the street address)</span>' : ''}${s.legKm ? ` <span class="muted" style="font-size:13px">· about ${s.legKm} km from the last stop</span>` : ''}</div>
     <div class="acts">${s.address ? `<a class="btn" href="${esc(mapsTo(s.address))}" target="_blank" rel="noopener">🧭 Navigate</a>` : '<span></span>'}${s.phone ? `<a class="btn ghost" href="tel:${esc(s.phone.replace(/\s/g, ''))}">📞 Call ${esc(s.phone)}</a>` : '<span class="muted">No phone</span>'}</div>
-    ${s.collect > 0 ? `<div class="collect">💵 COLLECT ${money(s.collect)} — not paid yet</div>` : '<div class="paid">✔ Paid — nothing to collect</div>'}
+    ${s.collect > 0 ? `<div class="collect">💵 COLLECT ${money(s.collect)} — not paid yet</div>` : s.collectUnknown ? '<div class="muted" style="margin:8px 0">💵 Check the MYOB invoice for anything to collect</div>' : '<div class="paid">✔ Paid — nothing to collect</div>'}
     ${s.notes ? `<div class="notes"><strong>Notes:</strong> ${esc(s.notes)}</div>` : ''}
     <div style="margin-top:6px">${progressHtml(s)}${s.packingNote ? ` <span class="error">· ${esc(s.packingNote)}</span>` : ''}</div>
     ${itemsHtml(s)}
     ${s.driverNote && !s.delivered ? `<p class="error" style="margin:6px 0">⚠ ${esc(s.driverNote)}</p>` : ''}
     <div class="done-bar">${s.delivered
-      ? `<span class="paid" style="flex:2">✅ Delivered${s.pending ? ' (will send when back online)' : s.deliveredAt ? ' ' + new Date(s.deliveredAt).toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit' }) : ''}</span><button class="btn ghost" data-undo="${esc(s.id)}">Undo</button>`
-      : `<button class="btn" data-done="${esc(s.id)}">✅ Delivered</button><button class="btn ghost" data-fail="${esc(s.id)}">Couldn’t deliver</button>`}</div>
+      ? `<span class="paid" style="flex:2">✅ Delivered${s.pending ? ' (will send when back online)' : s.deliveredAt ? ' ' + new Date(s.deliveredAt).toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit' }) : ''}${s.photo ? ' · 📷 photo saved' : ''}</span>${s.photo ? '' : `<button class="btn ghost" data-photo="${esc(s.id)}">📷 Add photo</button>`}<button class="btn ghost" data-undo="${esc(s.id)}">Undo</button>`
+      : `<button class="btn" data-photo-done="${esc(s.id)}">📷 Delivered + photo</button><button class="btn ghost" data-done="${esc(s.id)}">✅ Delivered (no photo)</button><button class="btn ghost" data-fail="${esc(s.id)}">Couldn’t deliver</button>`}</div>
   </div>`;
 }
 
@@ -198,12 +235,12 @@ function drawPackList() {
   const list = packData.orders, todo = list.filter((o) => !o.packed);
   document.getElementById('sub').textContent = `${todo.length} order${todo.length === 1 ? '' : 's'} to pack`;
   const when = (o) => o.fulfilment === 'delivery'
-    ? (o.deliveryDate === packData.today ? '🚚 Delivery today' : o.deliveryDate === packData.tomorrow ? '🚚 Delivery tomorrow' : o.deliveryDate ? '🚚 Delivery ' + fmtDay(o.deliveryDate) : '🚚 Delivery – date not booked')
+    ? (o.deliveryDate === packData.today ? '🚚 Delivery today' : o.deliveryDate === packData.tomorrow ? '🚚 Delivery tomorrow' : o.deliveryDate ? '🚚 Delivery ' + fmtDay(o.deliveryDate) : '🚚 Delivery – date not booked') + (o.window ? ' ' + o.window : '')
     : '🏬 Pick-up';
   root.innerHTML = `${banners()}${tabsHtml()}
     ${list.map((o) => { const { n, d } = progress(o);
       return `<a href="#" class="stop" data-open="${esc(o.id)}" style="display:block;text-decoration:none;color:inherit${o.packed ? ';opacity:.6' : ''}">
-        <h2><span>${esc(o.name || 'Customer')}</span><span class="muted" style="font-size:13px">#${esc(o.reference)}</span></h2>
+        <h2><span>${esc(o.name || o.suburb || 'Customer')}</span><span class="muted" style="font-size:13px">${o.booked ? '' : '#'}${esc(o.reference)}</span></h2>
         <div><strong>${when(o)}</strong>${o.suburb && o.fulfilment === 'delivery' ? ` · ${esc(o.suburb)}` : ''} · ${o.items.length} line${o.items.length === 1 ? '' : 's'}</div>
         <div style="height:8px;background:var(--line);border-radius:4px;margin:8px 0 4px"><div style="height:8px;width:${n ? Math.round(d / n * 100) : 0}%;background:${o.packed ? '#1e7b34' : 'var(--brand)'};border-radius:4px"></div></div>
         <div>${progressHtml(o)}</div></a>`; }).join('') || '<p>Nothing waiting to be packed. 👍</p>'}
@@ -219,7 +256,7 @@ function drawPacking() {
   root.innerHTML = `${banners()}${tabsHtml()}<p><button class="btn ghost" id="back">‹ All orders</button></p>
     <div class="stop">
       <h2><span>${esc(o.name || 'Customer')}</span><span class="muted" style="font-size:13px">#${esc(o.reference)}</span></h2>
-      <div><strong>${o.fulfilment === 'delivery' ? '🚚 Delivery' + (o.deliveryDate ? ' ' + fmtDay(o.deliveryDate) : ' – date not booked') + (o.suburb ? ' · ' + esc(o.suburb) : '') : '🏬 Pick-up'}</strong></div>
+      <div><strong>${o.fulfilment === 'delivery' ? '🚚 Delivery' + (o.deliveryDate ? ' ' + fmtDay(o.deliveryDate) + (o.window ? ' ' + o.window : '') : ' – date not booked') + (o.suburb ? ' · ' + esc(o.suburb) : '') : '🏬 Pick-up'}</strong></div>
       ${o.notes ? `<div class="notes"><strong>Notes:</strong> ${esc(o.notes)}</div>` : ''}
       <p style="margin:8px 0 0;font-size:18px"><strong>${d} of ${n} packed</strong></p>
       ${itemsHtml(o)}

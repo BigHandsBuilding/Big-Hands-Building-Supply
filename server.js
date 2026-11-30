@@ -756,6 +756,78 @@ function routeOrder(stops) {
   }
   return [...out, ...unknown];
 }
+// Suburb name -> map position (the closest match to the warehouse when a name is used in more than one state).
+const SUBURB_POS = (() => {
+  const out = {}, o = delivery.rules.origin;
+  for (const [pc, p] of Object.entries(POSTCODES)) for (const n of p.suburbs || []) {
+    const k = n.toLowerCase(), cur = out[k];
+    if (!cur || kmBetween(o, p) < kmBetween(o, cur)) out[k] = { lat: p.lat, lng: p.lng, pc };
+  }
+  return out;
+})();
+function placeFor(address, suburb) {
+  const pc = (String(address || '').match(/\b(\d{4})\b(?!.*\b\d{4}\b)/) || [])[1];
+  if (pc && POSTCODES[pc]) return { lat: POSTCODES[pc].lat, lng: POSTCODES[pc].lng };
+  // "Chatswood Westfield" -> try "chatswood westfield", then "chatswood".
+  const words = String(suburb || '').toLowerCase().replace(/[^a-z' ]/g, ' ').split(/\s+/).filter(Boolean);
+  for (let n = words.length; n > 0; n--) { const hit = SUBURB_POS[words.slice(0, n).join(' ')]; if (hit) return { lat: hit.lat, lng: hit.lng }; }
+  return null;
+}
+// Booked time slots first, in time order; stops without a time are slotted in where they add the least driving
+// (after the first booked stop, so an early booking isn't made late). legKm is worked out at the end.
+function planRun(stops) {
+  const timed = stops.filter((s) => s.startsAt).sort((a, b) => a.startsAt.localeCompare(b.startsAt));
+  if (!timed.length) return routeOrder(stops);
+  const origin = delivery.rules.origin, free = stops.filter((s) => !s.startsAt);
+  const seq = [...timed];
+  const posAt = (i) => (i < 0 ? origin : seq[i].pos || posAt(i - 1));
+  for (const s of free.filter((x) => x.pos)) {
+    let best = seq.length, cost = Infinity;
+    for (let i = 1; i <= seq.length; i++) {
+      const a = posAt(i - 1), b = i < seq.length ? seq[i].pos : null;
+      const c = b ? kmBetween(a, s.pos) + kmBetween(s.pos, b) - kmBetween(a, b) : kmBetween(a, s.pos);
+      if (c < cost) { cost = c; best = i; }
+    }
+    seq.splice(best, 0, s);
+  }
+  seq.push(...free.filter((x) => !x.pos));
+  let at = origin;
+  for (const s of seq) if (s.pos) { s.legKm = Math.round(kmBetween(at, s.pos) * delivery.rules.roadFactor); at = s.pos; }
+  return seq;
+}
+const sydDay = (iso) => new Date(iso).toLocaleDateString('en-CA', { timeZone: 'Australia/Sydney' });
+const sydTime = (iso) => new Date(iso).toLocaleTimeString('en-AU', { timeZone: 'Australia/Sydney', hour: 'numeric', minute: '2-digit' }).replace(/\s/g, '').toLowerCase();
+// Deliveries booked in the Outlook calendar ("Inv45740/Chatswood Westfield"), copied in by the hourly sync.
+async function calendarBookings(req, fromDay, toDay) {
+  const a = new Date(fromDay + 'T00:00:00Z'); a.setUTCDate(a.getUTCDate() - 1);
+  const b = new Date(toDay + 'T00:00:00Z'); b.setUTCDate(b.getUTCDate() + 2);
+  const rows = await sbAsUser(req, `calendar_deliveries?cancelled=eq.false&starts_at=gte.${a.toISOString()}&starts_at=lt.${b.toISOString()}&order=starts_at&select=*`);
+  return rows.filter((r) => { const d = sydDay(r.starts_at); return d >= fromDay && d <= toDay; });
+}
+const invRefs = (r) => String(r.invoice_refs || '').split(/[,&\s]+/).filter(Boolean);
+function calendarStop(r, s = {}) {
+  const refs = invRefs(r);
+  return {
+    id: 'cal:' + r.event_id, reference: refs.length ? 'Inv ' + refs.join(', ') : r.subject, origin: 'calendar', booked: true,
+    name: r.customer_name || r.suburb || r.subject, phone: r.phone || '',
+    address: r.address || r.location || (r.suburb ? r.suburb + ' NSW' : ''), addressIsSuburb: !r.address && !r.location,
+    suburb: r.suburb || '', startsAt: r.starts_at, window: sydTime(r.starts_at) + (r.ends_at ? '–' + sydTime(r.ends_at) : ''),
+    // The office can type the packing list in; otherwise the driver packs from the MYOB invoice.
+    items: Array.isArray(r.items) && r.items.length
+      ? r.items.map((i) => ({ quantity: Number(i.quantity) || 1, description: String(i.description || '').slice(0, 200), sku: String(i.sku || '').slice(0, 40) }))
+      : (refs.length ? refs : ['']).map((n) => ({ quantity: 1, description: n ? `Everything on MYOB invoice #${n}` : 'Everything on the MYOB invoice', sku: '' })),
+    example: !!r.is_example,
+    notes: r.notes || '', collect: r.collect_amount != null ? Number(r.collect_amount) : 0, collectUnknown: r.collect_amount == null,
+    delivered: s.status === 'delivered', deliveredAt: s.delivered_at || null, driverNote: s.driver_note || '', photo: !!s.pod_path,
+    packedItems: s.packed_items || [], packed: !!s.packed_at || ['packed', 'delivered'].includes(s.status), packedBy: s.packed_by || '', packingNote: s.packing_note || '',
+  };
+}
+async function statusesFor(req, ids) {
+  if (!ids.length) return {};
+  const inList = encodeURIComponent(`(${ids.map((i) => `"${i}"`).join(',')})`);
+  return Object.fromEntries((await sbAsUser(req, `order_status?order_id=in.${inList}&select=*`)).map((r) => [r.order_id, r]));
+}
+
 async function deskOrders() {
   const sessions = await stripe.checkout.sessions.list({ status: 'complete', limit: 50, expand: ['data.line_items'] });
   const orders = await Promise.all(sessions.data.map(async (s) => sessionToOrder(s, await sessionItems(s))));
@@ -769,11 +841,10 @@ app.get('/api/driver/pack', async (req, res) => {
   const user = await currentUser(req);
   if (!user) return res.status(401).json({ error: 'Please log in again.' });
   if (!['driver', 'admin'].includes(await roleOf(req, user))) return res.status(403).json({ error: 'This page is for the delivery driver and office staff.' });
-  if (!stripe) return res.json({ orders: [] });
   const today = sydneyDate(), t = new Date(today + 'T12:00:00Z'); t.setUTCDate(t.getUTCDate() + 1);
   const tomorrow = t.toISOString().slice(0, 10);
   try {
-    const orders = await deskOrders();
+    const orders = stripe ? await deskOrders() : [];
     const ids = orders.map((o) => o.id);
     const inList = encodeURIComponent(`(${ids.map((i) => `"${i}"`).join(',')})`);
     const [statuses, edits] = ids.length ? await Promise.all([
@@ -791,6 +862,16 @@ app.get('/api/driver/pack', async (req, res) => {
         items: (o.items || []).map((i) => ({ quantity: i.quantity, description: i.description, sku: i.sku || '' })),
         packedItems: s.packed_items || [], packed: !!s.packed_at || s.status === 'packed', packedBy: s.packed_by || '', packingNote: s.packing_note || '' });
     }
+    const cal = await calendarBookings(req, today, tomorrow);
+    const cst = await statusesFor(req, cal.map((r) => 'cal:' + r.event_id));
+    for (const r of cal) {
+      const s = cst['cal:' + r.event_id] || {};
+      if (s.status === 'delivered' || s.status === 'cancelled') continue;
+      const c = calendarStop(r, s);
+      list.push({ id: c.id, reference: c.reference, origin: 'calendar', booked: true, name: r.customer_name || '', fulfilment: 'delivery', deliveryDate: sydDay(r.starts_at),
+        window: c.window, suburb: r.suburb || '', notes: c.notes, created: new Date(r.starts_at).getTime() / 1000, items: c.items,
+        packedItems: c.packedItems, packed: c.packed, packedBy: c.packedBy, packingNote: c.packingNote });
+    }
     const rank = (x) => x.fulfilment === 'delivery' ? (x.deliveryDate === today ? 0 : x.deliveryDate === tomorrow ? 1 : 3) : 2;
     list.sort((a, b) => a.packed - b.packed || rank(a) - rank(b) || a.created - b.created);
     res.json({ today, tomorrow, orders: list });
@@ -805,10 +886,9 @@ app.get('/api/driver/run', async (req, res) => {
   if (!user) return res.status(401).json({ error: 'Please log in again.' });
   const role = await roleOf(req, user);
   if (!['driver', 'admin'].includes(role)) return res.status(403).json({ error: 'This page is for the delivery driver and office staff.' });
-  if (!stripe) return res.json({ date: sydneyDate(), stops: [], unscheduled: 0 });
   const date = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.date || '')) ? String(req.query.date) : sydneyDate();
   try {
-    const orders = await deskOrders();
+    const orders = stripe ? await deskOrders() : [];
     const ids = orders.map((o) => o.id);
     const inList = encodeURIComponent(`(${ids.map((i) => `"${i}"`).join(',')})`);
     const [statuses, edits] = ids.length ? await Promise.all([
@@ -822,8 +902,7 @@ app.get('/api/driver/run', async (req, res) => {
       if (o.fulfilment !== 'delivery' || o.cancelled || s.status === 'cancelled') continue;
       if (!s.delivery_date) { if (s.status !== 'delivered') unscheduled++; continue; }
       if (s.delivery_date !== date) continue;
-      const pc = (String(o.address).match(/\b(\d{4})\b(?!.*\b\d{4}\b)/) || [])[1];
-      const place = pc && POSTCODES[pc];
+      const place = placeFor(o.address);
       const balance = e ? Math.round((Number(e.total) - Number(e.paid_total)) * 100) / 100 : 0;
       const collect = !o.paid ? (e ? Number(e.total) : o.total) : (e && !e.settled && balance >= 0.01 ? balance : 0);
       stops.push({
@@ -832,11 +911,18 @@ app.get('/api/driver/run', async (req, res) => {
         pos: place ? { lat: place.lat, lng: place.lng } : null,
         items: (o.items || []).map((i) => ({ quantity: i.quantity, description: i.description, sku: i.sku || '' })),
         notes: o.notes || '', collect: Math.round(collect * 100) / 100, payUrl: o.payUrl || null,
-        delivered: s.status === 'delivered', deliveredAt: s.delivered_at || null, driverNote: s.driver_note || '',
+        delivered: s.status === 'delivered', deliveredAt: s.delivered_at || null, driverNote: s.driver_note || '', photo: !!s.pod_path,
         packedItems: s.packed_items || [], packed: !!s.packed_at || ['packed', 'delivered'].includes(s.status), packedBy: s.packed_by || '', packingNote: s.packing_note || '',
       });
     }
-    res.json({ date, stops: routeOrder(stops).map(({ pos, ...rest }) => rest), unscheduled, warehouse: delivery.rules.origin.label });
+    const cal = await calendarBookings(req, date, date);
+    const cst = await statusesFor(req, cal.map((r) => 'cal:' + r.event_id));
+    for (const r of cal) {
+      const s = cst['cal:' + r.event_id] || {};
+      if (s.status === 'cancelled') continue;
+      stops.push({ ...calendarStop(r, s), pos: placeFor(r.address || r.location, r.suburb) });
+    }
+    res.json({ date, stops: planRun(stops).map(({ pos, startsAt, ...rest }) => rest), unscheduled, warehouse: delivery.rules.origin.label });
   } catch (err) {
     console.error('driver run error:', err.message);
     res.status(500).json({ error: 'Could not load today’s deliveries: ' + err.message });
