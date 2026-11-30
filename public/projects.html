@@ -17,7 +17,7 @@
 </div></section>
 <script>
 const GALLERY_BASE = 'https://aynhkquiqziiyzpadqme.supabase.co';
-const photoUrl = (path) => `${GALLERY_BASE}/storage/v1/object/public/gallery/${path.split('/').map(encodeURIComponent).join('/')}`;
+const photoUrl = (path) => path.startsWith('/') ? path : `${GALLERY_BASE}/storage/v1/object/public/gallery/${path.split('/').map(encodeURIComponent).join('/')}`;
 let photos = [], cat = qs('cat') || '';
 
 async function load() {

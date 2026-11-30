@@ -129,7 +129,7 @@ async function renderChrome() {
         <a class="logo" href="/"><img src="/img/logo.png" alt="Big Hands Building Supply"></a>
         <form class="search" action="/shop"><input name="q" type="search" placeholder="Search products…" value="${esc(qs('q') || '')}"><button>Search</button></form>
         <div class="head-actions">
-          <a class="phone" href="tel:${SITE.phone.replace(/\s/g, '')}"><small>Call us</small>${SITE.phone}</a>
+          <a class="phone" href="tel:${SITE.phone.replace(/\s/g, '')}" aria-label="Call us on ${SITE.phone}">📞 ${SITE.phone}</a>
           <a class="cart-link" id="account-link" href="/account">👤 ${isLoggedIn() ? 'My account' : 'Log in'}</a>
           <a class="cart-link" href="/cart">🛒 Cart<span class="badge" id="cart-count">0</span></a>
         </div>

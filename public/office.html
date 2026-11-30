@@ -1261,7 +1261,7 @@ async function renderPromotions() {
 
 /* ================= Gallery (public Projects page) ================= */
 const GALLERY_CATS = ['Pergola', 'Insulated roof', 'Carport', 'Decking', 'Fencing', 'Polycarbonate & twinwall', 'Cladding & wall panels', 'Other'];
-const galleryUrl = (path) => `${SUPABASE_URL}/storage/v1/object/public/gallery/${path.split('/').map(encodeURIComponent).join('/')}`;
+const galleryUrl = (path) => path.startsWith('/') ? path : `${SUPABASE_URL}/storage/v1/object/public/gallery/${path.split('/').map(encodeURIComponent).join('/')}`;
 // Shrinks a photo in the browser (max 1600px, JPEG) so uploads are quick and the site stays fast. Also strips location data.
 function shrinkImage(file, max = 1600) {
   return new Promise((resolve, reject) => {
@@ -1321,7 +1321,8 @@ async function renderGallery() {
   tab.querySelectorAll('[data-gdel]').forEach((b) => b.onclick = async () => {
     if (!confirm('Delete this photo from the website?')) return;
     const p = photos.find((x) => x.id === +b.dataset.gdel);
-    const rm = await sb.storage.from('gallery').remove([p.path]);
+    // Photos stored with the website itself (path starting /img/) are just removed from the list.
+    const rm = p.path.startsWith('/') ? { error: null } : await sb.storage.from('gallery').remove([p.path]);
     if (rm.error) return alert(friendlyError(rm.error));
     const { error } = await sb.from('gallery_photos').delete().eq('id', p.id);
     if (error) return alert(friendlyError(error)); toast('Deleted'); renderGallery();

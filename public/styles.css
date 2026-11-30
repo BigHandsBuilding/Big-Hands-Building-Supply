@@ -22,7 +22,7 @@ header.site .row { display: flex; align-items: center; gap: 24px; padding: 10px 
 .search button { background: var(--brand); color: #fff; border: 0; padding: 0 18px; border-radius: 0 4px 4px 0; cursor: pointer; font-weight: 600; }
 .head-actions { display: flex; align-items: center; gap: 18px; margin-left: auto; flex-wrap: wrap; justify-content: flex-end; }
 .phone { font-family: var(--font); font-weight: 700; color: var(--ink); text-decoration: none; white-space: nowrap; }
-.phone small { display: block; font-weight: 400; color: var(--muted); font-size: 12px; }
+.phone { display: inline-flex; align-items: center; gap: 6px; line-height: 1; }
 .cart-link { position: relative; color: var(--ink); text-decoration: none; font-family: var(--font); font-weight: 600; white-space: nowrap; }
 .badge { background: var(--brand); color: #fff; border-radius: 999px; padding: 1px 8px; margin-left: 4px; font-size: 13px; }
 nav.main { background: var(--brand); }
