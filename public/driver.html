@@ -30,7 +30,7 @@
   .stop .notes{background:#fff8e1;border-radius:4px;padding:8px;margin:8px 0}
   .stop .done-bar{display:flex;gap:8px;flex-wrap:wrap}
   .stop .done-bar .btn{flex:1;padding:12px;font-size:15px}
-  footer.site,nav.main{display:none!important}
+  footer.site,nav.main,header.site,.notice-bar{display:none!important} /* the driver app never shows the shop header (customers sign on this phone) */
   /* Opened from the home-screen icon: just the run, no shop header. */
   @media (display-mode: standalone){ header.site,.notice-bar{display:none!important} .page-head{padding-top:calc(14px + env(safe-area-inset-top))} }
   .offline{background:#fff4d6;border:1px solid #e9b949;border-radius:6px;padding:8px 10px;margin:0 0 12px;font-size:14px}
@@ -40,6 +40,10 @@
   .shiftbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;border:1px solid var(--line);border-radius:6px;padding:8px 10px;margin:0 0 12px;font-weight:600}
   .shiftbar.on{background:#eaf6ec;border-color:#9fd3a9}.shiftbar.off{background:#fff8e1;border-color:#e9b949}
   .shiftbar .btn{padding:8px 14px;font-size:14px;margin-left:auto}
+  .signbtn{margin:8px 0;padding:12px;font-size:16px;background:#fff;color:var(--brand);border:2px solid var(--brand)}
+  .signed{background:#eaf6ec;border:1px solid #9fd3a9;border-radius:6px;padding:8px 10px;margin:8px 0;font-weight:600}
+  .sign .items.big li{font-size:17px;padding:12px 0}.sign .items.big input{width:28px;height:28px}
+  .sign .items.big label{display:flex;gap:12px;align-items:flex-start;width:100%;cursor:pointer}
   .onway{background:#e8f4fb;border:2px solid #127fb5;border-radius:6px;padding:10px;font-weight:700;font-size:16px;color:#0b5c84}
   .install{background:#eef6fb;border:1px solid #b9dcee;border-radius:6px;padding:10px 12px;margin:0 0 12px;font-size:14px}
   @media print{ header.site,footer.site,.run-top,.acts,.done-bar,.no-print{display:none!important} .stop{break-inside:avoid;opacity:1!important} }
@@ -50,7 +54,7 @@
 <script>
 const root = document.getElementById('root');
 const syd = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Australia/Sydney' }).format(new Date());
-let date = qs('date') || syd(), data = null, packData = null, view = location.hash === '#pack' ? 'pack' : 'run', packing = null;
+let date = qs('date') || syd(), data = null, packData = null, view = location.hash === '#pack' ? 'pack' : 'run', packing = null, signing = null;
 const splitNote = (d) => { const i = String(d).indexOf(' — NOTE: '); return i < 0 ? [String(d), ''] : [String(d).slice(0, i), String(d).slice(i + 9)]; };
 const mapsTo = (addr) => 'https://www.google.com/maps/dir/?api=1&travelmode=driving&destination=' + encodeURIComponent(addr);
 const readJSON = (k, dflt) => { try { return JSON.parse(localStorage.getItem(k)) ?? dflt; } catch { return dflt; } };
@@ -102,7 +106,7 @@ async function load(quiet) {
     if (view === 'run') data = saved.data; else packData = saved.data;
     offlineSince = saved.at;
   }
-  applyQueue(); draw();
+  applyQueue(); if (!signing) draw(); // never redraw under a customer who is signing
 }
 
 /* ---------- Shift clock (hours in the warehouse are paid hourly; delivery trips are paid per delivery) ---------- */
@@ -145,6 +149,7 @@ function applyQueue() {
     for (const list of [data && data.stops, packData && packData.orders]) {
       const o = list && list.find((x) => x.id === q.id); if (!o) continue;
       if (q.kind === 'shift') continue;
+      if (q.kind === 'signoff') { o.signoff = { items: q.items, name: q.name, note: q.note }; o.signedAt = new Date(q.at).toISOString(); o.pending = true; continue; }
       if (q.kind === 'trip') { applyTrip(o, q); o.pending = true; }
       else if ((q.kind || 'deliver') === 'deliver') { o.delivered = q.delivered; if (q.note) o.driverNote = q.note; if (!q.delivered && o.tripStartedAt && !o.tripReturnedAt) o.tripReturnedAt = new Date(q.at).toISOString(); o.pending = true; }
       else { o.packedItems = q.items; o.packed = q.done; if (q.note) o.packingNote = q.note; o.pending = true; }
@@ -160,7 +165,14 @@ function applyTrip(o, q) {
   else if (q.action === 'undo_back') { o.tripReturnedAt = null; o.delivered = false; o.deliveredAt = null; }
   else if (q.action === 'undo_start') { o.tripPrevStartedAt = o.tripStartedAt || o.tripPrevStartedAt; o.tripStartedAt = null; o.tripReturnedAt = null; }
 }
-const send = (q) => q.kind === 'shift' ? sb.rpc('driver_shift', { p_action: q.action, p_at: new Date(q.at).toISOString() })
+async function sendSignoff(q) {
+  const blob = await (await fetch(q.sig)).blob();
+  const path = `${new Date(q.at).toLocaleDateString('en-CA', { timeZone: 'Australia/Sydney' })}/sig-${q.id.replace(/[^A-Za-z0-9._:-]/g, '_').slice(0, 100)}-${q.at}.png`;
+  const up = await sb.storage.from('deliveries').upload(path, blob, { contentType: 'image/png' });
+  if (up.error) return { error: up.error };
+  return sb.rpc('record_signoff', { p_order_id: q.id, p_items: q.items, p_name: q.name, p_note: q.note || null, p_path: path, p_at: new Date(q.at).toISOString() });
+}
+const send = (q) => q.kind === 'signoff' ? sendSignoff(q) : q.kind === 'shift' ? sb.rpc('driver_shift', { p_action: q.action, p_at: new Date(q.at).toISOString() })
   : q.kind === 'trip' ? sb.rpc('driver_trip', { p_order_id: q.id, p_action: q.action, p_at: new Date(q.at).toISOString() })
   : (q.kind || 'deliver') === 'deliver'
   ? sb.rpc('driver_set_status', { p_order_id: q.id, p_delivered: q.delivered, p_note: q.note || null })
@@ -216,6 +228,67 @@ function takePhoto(id, markDelivered) {
   inp.click();
 }
 
+/* ---------- Customer sign-off: the customer ticks off each item and signs on the driver's phone ---------- */
+function signoffHtml(s) {
+  if (s.signoff) {
+    const it = s.signoff.items || [], got = it.filter((i) => i.received).length;
+    return `<div class="signed">✍ Signed by <strong>${esc(s.signoff.name)}</strong>${s.signedAt ? ' at ' + hm(s.signedAt) : ''} — ${got} of ${it.length} item${it.length === 1 ? '' : 's'} received${s.pending ? ' · will send when back online' : ''}
+      ${s.signoff.note ? `<br><span class="error">⚠ ${esc(s.signoff.note)}</span>` : ''} <a href="#" data-sign="${esc(s.id)}" class="no-print" style="font-weight:400;font-size:13px">Redo</a></div>`;
+  }
+  return `<button class="btn block no-print signbtn" data-sign="${esc(s.id)}">✍ Customer sign-off</button>`;
+}
+function drawSignoff() {
+  const s = data && data.stops.find((x) => x.id === signing);
+  if (!s) { signing = null; return drawRun(); }
+  document.getElementById('sub').textContent = 'Delivery sign-off';
+  root.innerHTML = `<div class="sign">
+    <p class="no-print"><button class="btn ghost" id="sg-back">‹ Back to the run</button></p>
+    <h2 style="margin:0 0 2px">Delivery from Big Hands Building Supplies</h2>
+    <p class="muted" style="margin:0 0 12px">${esc(s.booked ? s.reference : 'Order #' + s.reference)}${s.address ? ' · ' + esc(s.address) : ''}</p>
+    <p style="font-size:17px;margin:0 0 6px"><strong>Please tick each item you have received:</strong></p>
+    <ul class="items big">${s.items.map((it, n) => { const [d, note] = splitNote(it.description);
+      return `<li><label><input type="checkbox" data-rcv="${n}"><span class="q">${it.quantity} ×</span><span>${esc(d)}${note ? `<span class="note">Note: ${esc(note)}</span>` : ''}</span></label></li>`; }).join('')}</ul>
+    <p><button class="btn ghost" id="sg-all" type="button">Tick all</button> <span id="sg-count" class="muted"></span></p>
+    <div id="sg-missing" hidden><label for="sg-note"><strong>Anything missing or damaged?</strong></label><textarea id="sg-note" rows="2" maxlength="500" style="width:100%" placeholder="e.g. 1 bracket missing"></textarea></div>
+    <label for="sg-name" style="display:block;margin-top:10px"><strong>Your name</strong></label><input id="sg-name" maxlength="100" autocomplete="off" style="width:100%;font-size:17px;padding:10px">
+    <p style="margin:12px 0 4px"><strong>Sign below</strong> <a href="#" id="sg-clear" style="float:right;font-size:14px">Clear</a></p>
+    <canvas id="sg-pad" style="width:100%;height:190px;border:2px dashed #999;border-radius:6px;background:#fff;touch-action:none;display:block"></canvas>
+    <p class="muted" style="font-size:13px;margin:6px 0 12px">By signing you confirm you received the items ticked above in good condition, except as noted.</p>
+    <p id="sg-err" class="error"></p>
+    <button class="btn block" id="sg-ok" style="padding:14px;font-size:17px">✅ Confirm received</button>
+  </div>`;
+  const pad = root.querySelector('#sg-pad'), ctx = pad.getContext('2d'), ratio = window.devicePixelRatio || 1;
+  pad.width = pad.clientWidth * ratio; pad.height = pad.clientHeight * ratio; ctx.scale(ratio, ratio);
+  ctx.lineWidth = 2.5; ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.strokeStyle = '#111';
+  let drawing = false, inked = 0;
+  const pt = (e) => { const r = pad.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+  pad.onpointerdown = (e) => { drawing = true; try { pad.setPointerCapture(e.pointerId); } catch {} const [x, y] = pt(e); ctx.beginPath(); ctx.moveTo(x, y); };
+  pad.onpointermove = (e) => { if (!drawing) return; const [x, y] = pt(e); ctx.lineTo(x, y); ctx.stroke(); inked++; };
+  pad.onpointerup = pad.onpointercancel = () => { drawing = false; };
+  root.querySelector('#sg-clear').onclick = (e) => { e.preventDefault(); ctx.clearRect(0, 0, pad.width, pad.height); inked = 0; };
+  const boxes = [...root.querySelectorAll('[data-rcv]')];
+  const refresh = () => { const n = boxes.filter((b) => b.checked).length;
+    root.querySelector('#sg-count').textContent = `${n} of ${boxes.length} ticked`; root.querySelector('#sg-missing').hidden = n === boxes.length; };
+  boxes.forEach((b) => b.onchange = refresh); refresh();
+  root.querySelector('#sg-all').onclick = () => { boxes.forEach((b) => b.checked = true); refresh(); };
+  root.querySelector('#sg-back').onclick = () => { signing = null; draw(); };
+  root.querySelector('#sg-ok').onclick = async () => {
+    const err = root.querySelector('#sg-err'), name = root.querySelector('#sg-name').value.trim(), note = root.querySelector('#sg-note').value.trim();
+    const got = boxes.map((b) => b.checked);
+    if (name.length < 2) return err.textContent = 'Please type your name.';
+    if (!got.every(Boolean) && !note) return err.textContent = 'Some items aren’t ticked — please say what’s missing or damaged.';
+    if (inked < 5) return err.textContent = 'Please sign in the box.';
+    // White background, at most 600px wide, so the image is small and prints well.
+    const out = document.createElement('canvas'), k = Math.min(1, 600 / pad.width); out.width = Math.round(pad.width * k); out.height = Math.round(pad.height * k);
+    const o2 = out.getContext('2d'); o2.fillStyle = '#fff'; o2.fillRect(0, 0, out.width, out.height); o2.drawImage(pad, 0, 0, out.width, out.height);
+    root.querySelector('#sg-ok').disabled = true;
+    signing = null;
+    await update({ kind: 'signoff', id: s.id, items: s.items.map((it, n) => ({ quantity: it.quantity, description: it.description, received: got[n] })), name, note, sig: out.toDataURL('image/png') },
+      'Signed — thank you! Please hand the phone back to the driver.');
+    scrollTo(0, 0);
+  };
+}
+
 /* ---------- Screens ---------- */
 function tabsHtml() {
   return `<div class="tabs no-print" style="margin-bottom:12px"><button data-view="run" class="${view === 'run' ? 'active' : ''}">🚚 Delivery run</button><button data-view="pack" class="${view === 'pack' ? 'active' : ''}">📦 Pack orders</button></div>`;
@@ -229,6 +302,7 @@ function banners() {
 }
 function draw() {
   if (view === 'pack') return packing ? drawPacking() : drawPackList();
+  if (signing) return drawSignoff();
   drawRun();
 }
 const progress = (o) => { const n = o.items.length, d = new Set(o.packedItems).size; return { n, d: Math.min(d, n) }; };
@@ -271,6 +345,7 @@ function drawRun() {
     if (!confirm(`Undo starting ${s.name}?\n\nThe start time (${hm(s.tripStartedAt)}) is saved — you can tap “Resume trip” to carry on with it.`)) return;
     update({ kind: 'trip', action: 'undo_start', id: s.id }, 'Start undone — tap Resume if that was a mistake');
   });
+  root.querySelectorAll('[data-sign]').forEach((b) => b.onclick = (e) => { e.preventDefault(); signing = b.dataset.sign; draw(); scrollTo(0, 0); });
   root.querySelectorAll('[data-resume]').forEach((b) => b.onclick = () => update({ kind: 'trip', action: 'resume', id: b.dataset.resume }, 'Trip resumed with the original start time'));
   root.querySelectorAll('[data-fail]').forEach((b) => b.onclick = () => {
     const note = prompt('What happened? (e.g. nobody home, access blocked) — the office will see this'); if (note === null) return;
@@ -292,6 +367,7 @@ function stopHtml(s, i) {
     <div style="margin-top:6px">${progressHtml(s)}${s.packingNote ? ` <span class="error">· ${esc(s.packingNote)}</span>` : ''}</div>
     ${itemsHtml(s)}
     ${s.driverNote && !s.delivered ? `<p class="error" style="margin:6px 0">⚠ ${esc(s.driverNote)}</p>` : ''}
+    ${signoffHtml(s)}
     <div class="done-bar">${s.delivered
       ? `<span class="paid" style="flex:2">✅ Delivered${s.tripStartedAt && s.tripReturnedAt ? ` — trip took ${dur(s.tripStartedAt, s.tripReturnedAt)} (${hm(s.tripStartedAt)}–${hm(s.tripReturnedAt)})` : s.deliveredAt ? ' ' + hm(s.deliveredAt) : ''}${s.pending ? ' · will send when back online' : ''}${s.photo ? ' · 📷 photo saved' : ''}</span><button class="btn ghost" data-undo-back="${esc(s.id)}">Undo</button>`
       : s.tripStartedAt && !s.tripReturnedAt
@@ -380,7 +456,7 @@ function installHelp() {
 }
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/driver-sw.js', { scope: '/driver' }).catch(() => {});
 function go(d) { date = d; history.replaceState(null, '', '/driver' + (d === syd() ? '' : '?date=' + d)); load(); }
-setInterval(() => { if (document.visibilityState === 'visible' && (data || packData) && !packing) load(true); }, 120000);
+setInterval(() => { if (document.visibilityState === 'visible' && (data || packData) && !packing && !signing) load(true); }, 120000);
 start();
 </script>
 </body></html>

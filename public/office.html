@@ -175,7 +175,7 @@ async function renderOrders({ quiet = false } = {}) {
             return r.packed_at ? `<br><span class="muted" style="font-size:12px">📦 Packed${r.packed_by ? ' by ' + esc(r.packed_by) : ''} ${new Date(r.packed_at).toLocaleString('en-AU', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}</span>`
               : d ? `<br><span style="font-size:12px;color:#b26a00;font-weight:600">📦 Packing ${d}/${n}</span>` : ''; })()}
           ${statusById[o.id] && statusById[o.id].packing_note ? `<br><span class="error" style="font-size:12px">⚠ Packing: ${esc(statusById[o.id].packing_note)}</span>` : ''}
-          ${statusById[o.id] && statusById[o.id].delivered_at ? `<br><span class="muted" style="font-size:12px">🚚 Delivered ${new Date(statusById[o.id].delivered_at).toLocaleString('en-AU', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}</span>${tripText(statusById[o.id])}${statusById[o.id].pod_path ? ` <a href="#" data-pod="${esc(statusById[o.id].pod_path)}" style="font-size:12px">📷 photo</a>` : ''}` : statusById[o.id] && statusById[o.id].trip_started_at ? `<br><span class="status due" style="font-size:12px">🚚 Out for delivery since ${sydTimeOf(statusById[o.id].trip_started_at)}</span>` : ''}
+          ${statusById[o.id] && statusById[o.id].delivered_at ? `<br><span class="muted" style="font-size:12px">🚚 Delivered ${new Date(statusById[o.id].delivered_at).toLocaleString('en-AU', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}</span>${tripText(statusById[o.id])}${statusById[o.id].signoff ? ` <a href="#" data-docket="${esc(o.id)}" style="font-size:12px">✍ signed docket</a>` : ''}${statusById[o.id].pod_path ? ` <a href="#" data-pod="${esc(statusById[o.id].pod_path)}" style="font-size:12px">📷 photo</a>` : ''}` : statusById[o.id] && statusById[o.id].trip_started_at ? `<br><span class="status due" style="font-size:12px">🚚 Out for delivery since ${sydTimeOf(statusById[o.id].trip_started_at)}</span>` : ''}
           ${statusById[o.id] && statusById[o.id].driver_note && st(o) !== 'delivered' ? `<br><span class="error" style="font-size:12px">⚠ Driver: ${esc(statusById[o.id].driver_note)}</span>` : ''}</td>
         <td><button class="btn" style="padding:8px 12px;font-size:13px" data-print="${o.id}">🖨 Packing list</button>${o.cancelled ? '' : `<br><button class="btn ghost" style="padding:6px 12px;font-size:13px;margin-top:6px" data-edit="${o.id}">✏️ Edit order</button>
           <br><button class="btn ghost" style="padding:6px 12px;font-size:13px;margin-top:6px" data-myobcopy="${o.id}">📋 Copy for MYOB</button>
@@ -612,6 +612,36 @@ async function showPod(path) {
   if (error) return alert(friendlyError(error));
   window.open(data.signedUrl, '_blank', 'noopener');
 }
+// Signed delivery docket: what the customer ticked as received, their name, note and signature. Opens ready to print.
+async function showDocket(orderId) {
+  const w = window.open('', '_blank'); if (!w) return alert('Please allow pop-ups to view the docket.');
+  w.document.write('Loading…');
+  const { data: x, error } = await sb.from('order_status').select('order_id, signoff, signature_path, signed_at, delivered_at, trip_started_at, trip_returned_at').eq('order_id', orderId).single();
+  if (error || !x || !x.signoff) { w.document.body.textContent = error ? friendlyError(error) : 'Not signed yet.'; return; }
+  // The signature is put into the docket itself, so it prints and saves without any link expiring.
+  const { data: blob } = await sb.storage.from('deliveries').download(x.signature_path);
+  const sigData = blob ? await new Promise((ok) => { const fr = new FileReader(); fr.onload = () => ok(fr.result); fr.onerror = () => ok(null); fr.readAsDataURL(blob); }) : null;
+  let title = orderId;
+  if (orderId.startsWith('cal:')) { const { data: c } = await sb.from('calendar_deliveries').select('subject, customer_name, address, suburb').eq('event_id', orderId.slice(4)).maybeSingle(); if (c) title = `${c.subject}${c.customer_name ? ' — ' + c.customer_name : ''}${c.address ? ' — ' + c.address : ''}`; }
+  else { const o = orders.find((y) => y.id === orderId); if (o) title = `Order #${o.reference} — ${o.customer.name || ''}${o.address ? ' — ' + o.address : ''}`; }
+  const it = x.signoff.items || [], got = it.filter((i) => i.received).length;
+  const when = new Date(x.signed_at).toLocaleString('en-AU', { timeZone: 'Australia/Sydney', weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' });
+  w.document.open();
+  w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>Delivery docket – ${esc(title)}</title><style>
+    body{font:15px/1.45 Arial,sans-serif;max-width:720px;margin:24px auto;padding:0 16px;color:#111} h1{font-size:22px;margin:0} table{width:100%;border-collapse:collapse;margin:14px 0}
+    td,th{border-bottom:1px solid #ccc;padding:7px 6px;text-align:left;vertical-align:top} .tick{font-size:18px;width:40px;text-align:center} .no{color:#b3261e;font-weight:700}
+    .note{background:#fdecea;border:1px solid #d93025;padding:8px 10px;border-radius:4px} img{max-width:100%;border:1px solid #ccc;border-radius:4px} @media print{button{display:none}}</style></head><body>
+    <p style="float:right"><button onclick="print()">🖨 Print</button></p>
+    <h1>Big Hands Building Supplies — Delivery docket</h1><p>60-68 Hampstead Road, Auburn NSW 2144 · 1300 242 799</p>
+    <p><strong>${esc(title)}</strong><br>Signed ${esc(when)} by <strong>${esc(x.signoff.name)}</strong> — ${got} of ${it.length} item${it.length === 1 ? '' : 's'} received</p>
+    <table><thead><tr><th class="tick">Recd</th><th>Qty</th><th>Item</th></tr></thead><tbody>
+    ${it.map((i) => `<tr><td class="tick">${i.received ? '✔' : '<span class="no">✘</span>'}</td><td>${Number(i.quantity)}</td><td>${esc(i.description)}${i.received ? '' : ' <span class="no">(not received)</span>'}</td></tr>`).join('')}</tbody></table>
+    ${x.signoff.note ? `<p class="note"><strong>Customer’s note:</strong> ${esc(x.signoff.note)}</p>` : ''}
+    <p><strong>Signature</strong><br>${sigData && /^data:image\/png;base64,/.test(sigData) ? `<img src="${sigData}" alt="Customer signature">` : '(signature image unavailable)'}</p>
+    <p style="font-size:13px;color:#555">The customer confirmed they received the items ticked above in good condition, except as noted.</p></body></html>`);
+  w.document.close();
+}
+document.addEventListener('click', (e) => { const d = e.target.closest('[data-docket]'); if (!d) return; e.preventDefault(); showDocket(d.dataset.docket); });
 document.addEventListener('click', (e) => { const a = e.target.closest('[data-pod]'); if (!a) return; e.preventDefault(); showPod(a.dataset.pod); });
 // "· trip 1h 20m" from the driver's Start delivery / Back from delivery taps.
 function tripText(x) {
@@ -642,8 +672,8 @@ async function renderDeliveries() {
   const today = sydToday();
   const state = (r) => { const x = stOf['cal:' + r.event_id] || {};
     if (r.cancelled) return '<span class="status">Cancelled in calendar</span>';
-    if (x.status === 'delivered') return `<span class="status paid">Delivered ${x.delivered_at ? sydTimeOf(x.delivered_at) : ''}</span>${tripText(x)}${x.pod_path ? ` <a href="#" data-pod="${esc(x.pod_path)}">📷 photo</a>` : ''}`;
-    if (x.trip_started_at) return `<span class="status due">🚚 Out for delivery since ${sydTimeOf(x.trip_started_at)}</span>`;
+    if (x.status === 'delivered') return `<span class="status paid">Delivered ${x.delivered_at ? sydTimeOf(x.delivered_at) : ''}</span>${tripText(x)}${x.signoff ? ` <a href="#" data-docket="cal:${esc(r.event_id)}">✍ signed docket${(x.signoff.items || []).some((i) => !i.received) ? ' ⚠' : ''}</a>` : ''}${x.pod_path ? ` <a href="#" data-pod="${esc(x.pod_path)}">📷 photo</a>` : ''}`;
+    if (x.trip_started_at && !x.trip_returned_at) return `<span class="status due">🚚 Out for delivery since ${sydTimeOf(x.trip_started_at)}</span>${x.signoff ? ` <a href="#" data-docket="cal:${esc(r.event_id)}">✍ signed docket</a>` : ''}`;
     const n = (r.items && r.items.length) || 1, d = new Set(x.packed_items || []).size;
     return (x.packed_at ? '<span class="status paid">Packed</span>' : d ? `<span class="status due">Packing ${Math.min(d, n)}/${n}</span>` : '<span class="status due">Not packed</span>') +
       (x.driver_note ? `<br><span class="error" style="font-size:12px">⚠ Driver: ${esc(x.driver_note)}</span>` : '') + (x.packing_note ? `<br><span class="error" style="font-size:12px">⚠ Packing: ${esc(x.packing_note)}</span>` : ''); };

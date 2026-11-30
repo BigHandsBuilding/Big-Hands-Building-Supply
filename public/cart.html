@@ -95,15 +95,15 @@ async function render() {
     <p id="err" class="error"></p>
     <button class="btn block" id="checkout" ${canPayOnline ? '' : 'disabled'}>Pay online now →</button>
     <p class="muted" style="text-align:center;margin:8px 0 14px">🔒 Card, Apple Pay, Google Pay, Afterpay &amp; Zip</p>
-    <button class="btn ghost block" id="inperson-btn" ${canInPerson ? '' : 'disabled'}>Order now, pay in person</button>
-    <p class="muted" style="text-align:center;margin:8px 0 0">${fulfilment === 'delivery' ? 'Pay by card or cash on delivery' : 'Pay when you collect from our Auburn store'}</p>
+    <button class="btn ghost block" id="inperson-btn" ${canInPerson ? '' : 'disabled'}>${fulfilment === 'delivery' ? 'Order now, pay before delivery' : 'Order now, pay in person'}</button>
+    <p class="muted" style="text-align:center;margin:8px 0 0">${fulfilment === 'delivery' ? 'We’ll call to confirm, then send a secure payment link. Payment is needed before delivery.' : 'Pay when you collect from our Auburn store'}</p>
     <p class="muted" style="font-size:12px;margin:14px 0 0">Returns within 7 days, unused with receipt. Cut-to-size, custom items and EPS roof panels can’t be returned. <a href="/policies#returns">Returns policy</a></p>
   </div></div>
 
   <div id="inperson" class="summary" style="margin-top:24px" hidden>
-    <h2 style="margin-top:0">Order now, pay in person</h2>
+    <h2 style="margin-top:0">${fulfilment === 'delivery' ? 'Order now, pay before delivery' : 'Order now, pay in person'}</h2>
     <p class="muted">${fulfilment === 'delivery'
-      ? `We’ll call you to confirm your delivery${deliveryKnown ? '' : ' cost and'} day. Pay by card or cash on delivery.`
+      ? `We’ll call you to confirm your delivery${deliveryKnown ? '' : ' cost and'} day, then send you a secure payment link (card, Apple Pay or Google Pay). Payment is needed before your order is delivered.`
       : 'We’ll get your order ready and call you. Pay by card or cash when you collect it.'}</p>
     <form class="form" id="inperson-form">
       <div><label for="ip-name">Name</label><input id="ip-name" name="name" required autocomplete="name"></div>

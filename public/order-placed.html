@@ -11,8 +11,8 @@
   <p id="ref" style="font-size:20px"></p>
   <p id="msg"></p>
   <div class="info-box" style="text-align:left;margin:20px 0">
-    <strong>Paying in person</strong><br>
-    Pay by card or cash at 60-68 Hampstead Road, Auburn NSW 2144 (opposite Harvey Norman). Please bring your order number.<br>
+    <span id="pay-how"><strong>Paying in person</strong><br>
+    Pay by card or cash at 60-68 Hampstead Road, Auburn NSW 2144 (opposite Harvey Norman). Please bring your order number.</span><br>
     Questions? Call <a href="tel:1300242799">1300 242 799</a> or email <a href="mailto:info@bighandsbuildingsupplies.com.au">info@bighandsbuildingsupplies.com.au</a>.
   </div>
   <div class="info-box" style="text-align:left;margin:20px 0"><strong>Need someone to install it?</strong> Post a free installer request and local tradies can get in touch. <a href="/post-job">Find an installer →</a></div>
@@ -21,9 +21,10 @@
 <script>
 Cart.clear();
 const ref = qs('ref'), total = parseFloat(qs('total')), delivery = qs('f') === 'delivery', toConfirm = qs('dc') === '1';
+if (delivery) document.getElementById('pay-how').innerHTML = '<strong>Paying for your delivery</strong><br>We’ll send you a secure payment link (card, Apple Pay or Google Pay) once your delivery is confirmed. Payment is needed before delivery — you can also pay in store at 60-68 Hampstead Road, Auburn.';
 if (ref) document.getElementById('ref').innerHTML = `Order number: <strong>${esc(ref)}</strong>`;
 document.getElementById('msg').textContent = (isFinite(total) ? `Order total ${money(total)}${delivery ? (toConfirm ? ' plus delivery' : ' including delivery') : ''}. ` : '') +
-  (delivery ? (toConfirm ? 'We’ll call you shortly to confirm the delivery cost and day. You pay when your order is delivered.' : 'We’ll call you to confirm your delivery day — we deliver within 2 business days and message you the day before. Please have someone on site to help unload. You pay when your order is delivered.')
+  (delivery ? (toConfirm ? 'We’ll call you shortly to confirm the delivery cost and day, then send you a secure payment link. Payment is needed before delivery.' : 'We’ll call you to confirm your delivery day and send you a secure payment link — payment is needed before delivery. We deliver within 2 business days and message you the day before. Please have someone on site to help unload.')
             : 'We’ll call you when your order is ready to collect. You pay when you pick it up.');
 </script>
 </body></html>
