@@ -1342,6 +1342,20 @@ function renderSettings() {
     if (error) return alert(friendlyError(error));
     settings.trial_days = value; toast('Saved');
   };
+  // Original design files (logo etc.) for Claude to put on the website. Stored unchanged — no shrinking or conversion.
+  const box = document.createElement('div');
+  box.className = 'info-box'; box.style.cssText = 'max-width:620px;margin-top:24px';
+  box.innerHTML = `<strong>Website logo / design files</strong><br><span class="muted">Upload the original logo file (PNG, the bigger the better — e.g. “Big Hands Building Supply Supply Logo (1).png” from Dropbox → D Marketing → Media → Marketing Resources). It’s stored as-is; Claude then puts it on the website.</span>
+    <p style="margin:10px 0 0"><input type="file" id="s-logo" accept="image/png,image/webp,image/jpeg"> <span id="s-logo-msg" class="muted"></span></p>`;
+  tab.appendChild(box);
+  document.getElementById('s-logo').onchange = async (e) => {
+    const f = e.target.files[0], msg = document.getElementById('s-logo-msg'); if (!f) return;
+    if (f.size > 3 * 1024 * 1024) return msg.textContent = 'That file is over 3 MB — please use a smaller copy.';
+    msg.textContent = 'Uploading…';
+    const ext = (f.name.match(/\.(png|webp|jpe?g)$/i) || ['', 'png'])[1].toLowerCase();
+    const { error } = await sb.storage.from('gallery').upload(`site/logo-${Date.now()}.${ext}`, f, { contentType: f.type || 'image/png' });
+    msg.textContent = error ? friendlyError(error) : `✅ Uploaded ${f.name} — tell Claude it’s there.`;
+  };
 }
 
 
