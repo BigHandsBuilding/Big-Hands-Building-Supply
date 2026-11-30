@@ -1,6 +1,6 @@
 const express = require('express');
 const path = require('path');
-const { catalog, unitPrice } = require('./lib/catalog');
+const { catalog, unitPrice, promoPercent } = require('./lib/catalog');
 const { activePromotions, promoFor } = require('./lib/promotions');
 const mailer = require('./lib/mailer');
 const delivery = require('./lib/delivery');
@@ -120,7 +120,11 @@ function readCart(body, promos) {
     line.quantity += quantity;
     byId.set(variant.id, line);
   }
-  const lines = [...byId.values()].map((l) => { const promo = promoFor(l.product, promos); return { ...l, promo, unit: unitPrice(l.variant, l.quantity, promo) }; });
+  // Order-size promotions count everything in the order that the promotion covers.
+  const withPromo = [...byId.values()].map((l) => ({ ...l, promo: promoFor(l.product, promos) }));
+  const promoQty = {};
+  for (const l of withPromo) if (l.promo) promoQty[l.promo.id] = (promoQty[l.promo.id] || 0) + l.quantity;
+  const lines = withPromo.map((l) => ({ ...l, promoQty: l.promo ? promoQty[l.promo.id] : l.quantity, unit: unitPrice(l.variant, l.quantity, l.promo, l.promo ? promoQty[l.promo.id] : l.quantity) }));
   if (!lines.length) return { error: 'Your cart is empty.' };
   if (lines.some((l) => l.quantity > 9999)) return { error: 'Quantity too large — please call us for bulk orders.' };
   return { lines };
@@ -167,7 +171,7 @@ app.post('/api/checkout', async (req, res) => {
     return res.status(400).json({ error: 'Delivery to this postcode is priced by our office. Please choose “Order now, pay in person” and we’ll call you with the delivery cost, or call 1300 242 799.' });
   }
   const BASE_URL = baseUrl(req);
-  const line_items = cart.lines.map(({ product, variant, quantity, unit, promo }) => {
+  const line_items = cart.lines.map(({ product, variant, quantity, unit, promo, promoQty }) => {
     const image = product.images[0] && BASE_URL.startsWith('https://') ? [BASE_URL + (variant.image || product.images[0])] : undefined;
     return {
       quantity,
@@ -178,7 +182,7 @@ app.post('/api/checkout', async (req, res) => {
         product_data: {
           // Size/colour goes in the name so it shows on receipts, the order desk and packing lists.
           name: itemName(product, variant),
-          ...(promo && unit < variant.price ? { description: `${promo.percent}% off – ${promo.name} (was ${'$' + variant.price.toFixed(2)} each)` } : {}),
+          ...(promo && unit < variant.price && promoPercent(promo, promoQty) > 0 ? { description: `${promoPercent(promo, promoQty)}% off – ${promo.name} (was ${'$' + variant.price.toFixed(2)} each)` } : {}),
           ...(image ? { images: image } : {}),
           metadata: { handle: product.handle, variant_id: variant.id, sku: variant.sku },
         },
@@ -1253,7 +1257,7 @@ async function assistantRead(req, name, input) {
       const vs = p.variants.filter((v) => { const hay = (p.title + ' ' + v.title + ' ' + (v.sku || '')).toLowerCase(); return words.every((w) => hay.includes(w)); });
       if (!vs.length) continue;
       const promo = promoFor(p, promos);
-      out.push({ handle: p.handle, title: p.title, categories: p.categories, promotion: promo ? `${promo.percent}% off (${promo.name})` : undefined,
+      out.push({ handle: p.handle, title: p.title, categories: p.categories, promotion: promo ? (promo.tiers ? `${promo.name}: ${promo.tiers.map((t) => `${t.min}+ ${promo.unit || 'items'} ${t.percent}% off`).join(', ')} (counted across the whole order)` : `${promo.percent}% off (${promo.name})`) : undefined,
         variants: vs.slice(0, 15).map((v) => ({ variant_id: v.id, option: v.title, price: unitPrice(v, 1, promo), regular_price: v.price, bulk: v.tiers && v.tiers.length ? v.tiers : undefined, available: v.available })),
         more_variants: vs.length > 15 ? vs.length - 15 : undefined });
       if (out.length >= 8) break;

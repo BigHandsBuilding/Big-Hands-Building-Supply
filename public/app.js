@@ -47,10 +47,18 @@ function priceInfo(p) {
 const inStock = (p) => p.variants.some((v) => v.available);
 // Unit price for a quantity: bulk tiers (e.g. silicone by the box) and promotions. Mirrors lib/catalog.js.
 // Promotions and bulk tiers don't stack: the lower price wins.
-function unitPrice(variant, qty, promo = variant.promo) {
+// The % off a promotion gives: one flat %, or steps by order size ("20+ → 10%, 30+ → 15%"), where the quantity is
+// everything in the order that the promotion covers (promoQty).
+function promoPercent(promo, qty) {
+  if (!promo) return 0;
+  if (promo.tiers && promo.tiers.length) return promo.tiers.reduce((pc, t) => (qty >= t.min ? Math.max(pc, t.percent) : pc), 0);
+  return promo.percent || 0;
+}
+function unitPrice(variant, qty, promo = variant.promo, promoQty = qty) {
   let price = variant.price;
   for (const t of variant.tiers || []) if (qty >= t.minQty) price = t.price;
-  if (promo && promo.percent > 0) price = Math.min(price, Math.round(variant.price * (100 - promo.percent)) / 100);
+  const pc = promoPercent(promo, promoQty);
+  if (pc > 0) price = Math.min(price, Math.round(variant.price * (100 - pc)) / 100);
   return price;
 }
 // Best running promotion for a product (mirrors lib/promotions.js).
@@ -61,14 +69,16 @@ function promoFor(product, promos) {
       (p.scope === 'categories' && p.categories.some((c) => product.categories.includes(c)));
     if (hit && (!best || p.percent > best.percent)) best = p;
   }
-  return best && { name: best.name, percent: best.percent, ends: best.ends_on };
+  return best && { id: best.id, name: best.name, percent: best.percent, ends: best.ends_on, tiers: best.tiers || null, unit: best.unit || '' };
 }
+// "20+ sheets 10% off · 30+ sheets 15% off"
+const tierText = (promo) => (promo.tiers || []).map((t) => `${t.min}+ ${promo.unit || 'items'} ${t.percent}% off`).join(' · ');
 const salePrice = (v) => unitPrice(v, 1);
 function priceHtml(p) {
   const i = priceInfo(p);
   if (i.onRequest) return '<span class="price" style="font-size:16px">Price on request</span>';
   return `<span class="price">${i.from ? '<small>From </small>' : ''}${money(i.min)}</span>` +
-    (p.promo ? ` <s class="muted">${money(i.was)}</s> <span class="sale-tag">${p.promo.percent}% off</span>` : '');
+    (p.promo ? (p.promo.tiers ? ` <span class="sale-tag">Buy more, save up to ${p.promo.percent}%</span>` : ` <s class="muted">${money(i.was)}</s> <span class="sale-tag">${p.promo.percent}% off</span>`) : '');
 }
 function productCard(p) {
   const url = `/product?handle=${encodeURIComponent(p.handle)}`;

@@ -1202,7 +1202,17 @@ async function renderPromotions() {
     <div class="info-box" style="margin-bottom:16px">Promotions take a % off the regular price on the website, at checkout and in phone/counter orders. Prices update on the site within about a minute. If a product also has bulk pricing, the customer gets whichever price is lower (they don’t add together).</div>
     <form class="form" id="pr-form" style="max-width:820px">
       <div><label for="pr-name">Promotion name (customers see this)</label><input id="pr-name" required maxlength="80" placeholder="e.g. Christmas decking sale"></div>
-      <div><label for="pr-pct">% off</label><input id="pr-pct" type="number" min="1" max="90" step="0.5" required placeholder="10"></div>
+      <div class="full"><label>Discount</label>
+        <label class="check"><input type="radio" name="pr-type" value="flat" checked> Same % off for any amount</label>
+        <label class="check"><input type="radio" name="pr-type" value="tiers"> Bigger order, bigger discount</label></div>
+      <div id="pr-flat"><label for="pr-pct">% off</label><input id="pr-pct" type="number" min="1" max="90" step="0.5" placeholder="10"></div>
+      <div class="full" id="pr-tiers" hidden>
+        <p class="muted" style="margin:0 0 6px">The quantity counts everything in the customer’s order that this promotion covers (all colours and sizes together), in the units the products are sold in.</p>
+        <label for="pr-unit">Counted in</label><input id="pr-unit" maxlength="20" placeholder="e.g. sheets, boards, panels, lengths" style="max-width:260px">
+        <table style="margin-top:8px"><thead><tr><th style="text-align:left">Order at least</th><th style="text-align:left">% off</th></tr></thead><tbody id="pr-steps">
+          ${[[20, 10], [30, 15], ['', ''], ['', '']].map(([m, p]) => `<tr><td><input type="number" min="1" step="1" class="pr-min" value="${m}" style="width:110px"></td><td><input type="number" min="1" max="90" step="0.5" class="pr-stp" value="${p}" style="width:90px"></td></tr>`).join('')}
+        </tbody></table>
+        <span class="muted" style="font-size:13px">Leave unused rows blank.</span></div>
       <div><label for="pr-start">Starts</label><input id="pr-start" type="date" required value="${today}"></div>
       <div><label for="pr-end">Ends (leave blank to run until stopped)</label><input id="pr-end" type="date"></div>
       <div class="full"><label>Applies to</label>
@@ -1216,12 +1226,15 @@ async function renderPromotions() {
     </form>
     <h3 style="margin-top:28px">All promotions</h3>
     ${promos.length ? `<div class="table-scroll"><table class="admin"><thead><tr><th>Promotion</th><th>Discount</th><th>Applies to</th><th>Dates</th><th>Status</th><th></th></tr></thead><tbody>
-      ${promos.map((p) => { const [t, c] = state(p); return `<tr><td><strong>${esc(p.name)}</strong><br><span class="muted">by ${esc(p.created_by || '')}</span></td><td>${Number(p.percent)}% off</td>
+      ${promos.map((p) => { const [t, c] = state(p); return `<tr><td><strong>${esc(p.name)}</strong><br><span class="muted">by ${esc(p.created_by || '')}</span></td><td>${p.qty_tiers ? p.qty_tiers.map((t) => `${t.min}+ ${esc(p.unit_label || 'items')}: ${Number(t.percent)}% off`).join('<br>') : Number(p.percent) + '% off'}</td>
         <td style="max-width:320px">${p.scope === 'all' ? 'Everything' : p.scope === 'categories' ? p.categories.map((h) => esc(catTitle(h))).join(', ') : p.handles.map((h) => esc(prodTitle(h))).join('<br>')}</td>
         <td>${fmtDay(p.starts_on)} – ${p.ends_on ? fmtDay(p.ends_on) : 'until stopped'}</td><td><span class="status ${c}">${t}</span></td>
         <td>${p.active ? `<button class="remove" data-stop="${p.id}">Stop</button>` : `<button class="remove" data-restart="${p.id}">Restart</button>`} <button class="remove" data-del="${p.id}">Delete</button></td></tr>`; }).join('')}
     </tbody></table></div>` : '<p class="muted">No promotions yet.</p>'}`;
   const $f = (s) => tab.querySelector(s);
+  tab.querySelectorAll('[name=pr-type]').forEach((r) => r.onchange = () => {
+    const t = tab.querySelector('[name=pr-type]:checked').value; $f('#pr-flat').hidden = t !== 'flat'; $f('#pr-tiers').hidden = t !== 'tiers';
+  });
   tab.querySelectorAll('[name=pr-scope]').forEach((r) => r.onchange = () => {
     const v = tab.querySelector('[name=pr-scope]:checked').value; $f('#pr-products').hidden = v !== 'products'; $f('#pr-cats').hidden = v !== 'categories';
   });
@@ -1239,12 +1252,24 @@ async function renderPromotions() {
     e.preventDefault();
     const msg = $f('#pr-msg'); msg.textContent = '';
     const scope = tab.querySelector('[name=pr-scope]:checked').value;
-    const row = { name: $f('#pr-name').value.trim(), percent: Number($f('#pr-pct').value), scope, starts_on: $f('#pr-start').value, ends_on: $f('#pr-end').value || null,
+    const type = tab.querySelector('[name=pr-type]:checked').value;
+    let tiers = null;
+    if (type === 'tiers') {
+      tiers = [...tab.querySelectorAll('#pr-steps tr')].map((tr) => ({ min: Number(tr.querySelector('.pr-min').value), percent: Number(tr.querySelector('.pr-stp').value) }))
+        .filter((t) => t.min || t.percent);
+      if (!tiers.length) return msg.textContent = 'Add at least one step (order at least … → % off).';
+      if (tiers.some((t) => !(t.min >= 1 && Number.isInteger(t.min)) || !(t.percent >= 1 && t.percent <= 90))) return msg.textContent = 'Each step needs a whole-number quantity and a % between 1 and 90.';
+      tiers.sort((a, b) => a.min - b.min);
+      if (tiers.some((t, i) => i && (t.min === tiers[i - 1].min || t.percent <= tiers[i - 1].percent))) return msg.textContent = 'Each bigger quantity should give a bigger % off.';
+      if (!$f('#pr-unit').value.trim()) return msg.textContent = 'Say what the quantity is counted in (e.g. sheets, boards).';
+    } else if (!(Number($f('#pr-pct').value) >= 1 && Number($f('#pr-pct').value) <= 90)) return msg.textContent = 'Enter the % off (1 to 90).';
+    const row = { name: $f('#pr-name').value.trim(), percent: tiers ? Math.max(...tiers.map((t) => t.percent)) : Number($f('#pr-pct').value), scope, starts_on: $f('#pr-start').value, ends_on: $f('#pr-end').value || null,
+      qty_tiers: tiers, unit_label: tiers ? $f('#pr-unit').value.trim() : null,
       handles: scope === 'products' ? [...picked] : [], categories: scope === 'categories' ? [...tab.querySelectorAll('#pr-cats input:checked')].map((x) => x.value) : [] };
     if (scope === 'products' && !row.handles.length) return msg.textContent = 'Search for and add at least one product.';
     if (scope === 'categories' && !row.categories.length) return msg.textContent = 'Tick at least one category.';
     if (row.ends_on && row.ends_on < row.starts_on) return msg.textContent = 'The end date is before the start date.';
-    if (scope === 'all' && !confirm(`Take ${row.percent}% off everything in the shop?`)) return;
+    if (scope === 'all' && !confirm(tiers ? `Apply these order-size discounts to everything in the shop?` : `Take ${row.percent}% off everything in the shop?`)) return;
     const { error } = await sb.from('promotions').insert(row);
     if (error) return msg.textContent = friendlyError(error);
     toast('Promotion saved — live on the website within a minute'); renderPromotions();
@@ -1718,6 +1743,17 @@ async function openNewOrder(prefill = {}) {
   $('#no-truck').onchange = () => { if (/^\d{4}$/.test($('#no-postcode').value.trim())) calcDelivery(); };
   $('#no-method').onchange = () => { if ($('#no-method').value) bg.querySelector('[name=no-pay][value=paid]').checked = true; };
 
+  // Bulk prices and promotions for every catalogue line (prices typed in by hand are left alone). Order-size
+  // promotions count all lines in the same promotion together.
+  const repriceLines = () => {
+    const totals = {};
+    for (const l of lines) if (l.variantId && l.promo) totals[l.promo.id] = (totals[l.promo.id] || 0) + (Number(l.qty) || 0);
+    lines.forEach((l, i) => {
+      if (!l.variantId || l.manual || !((l.tiers || []).length || l.promo)) return;
+      l.price = unitPrice({ price: l.base, tiers: l.tiers }, l.qty, l.promo, l.promo ? totals[l.promo.id] : l.qty);
+      const pe = bg.querySelector(`[data-price="${i}"]`); if (pe) pe.value = l.price;
+    });
+  };
   const drawLines = () => {
     $('#no-lines').innerHTML = lines.map((l, i) => `<tr>
       <td>${l.variantId ? esc(l.description) : `<input data-desc="${i}" value="${esc(l.description)}" placeholder="Description" style="width:100%">`}
@@ -1735,7 +1771,7 @@ async function openNewOrder(prefill = {}) {
     bg.querySelectorAll('[data-price]').forEach((el) => el.oninput = () => { const l = lines[+el.dataset.price]; l.price = el.value; l.manual = true; updateTotals(); });
     bg.querySelectorAll('[data-qty]').forEach((el) => el.oninput = () => {
       const i = +el.dataset.qty, l = lines[i]; l.qty = Math.max(1, parseInt(el.value) || 1);
-      if (l.variantId && !l.manual && ((l.tiers || []).length || l.promo)) { l.price = unitPrice({ price: l.base, tiers: l.tiers }, l.qty, l.promo); const pe = bg.querySelector(`[data-price="${i}"]`); if (pe) pe.value = l.price; }
+      repriceLines();
       updateTotals();
     });
     bg.querySelectorAll('[data-rm]').forEach((el) => el.onclick = () => { lines.splice(+el.dataset.rm, 1); drawLines(); });
@@ -1751,12 +1787,13 @@ async function openNewOrder(prefill = {}) {
     const hits = index.filter((x) => words.every((w) => x.hay.includes(w))).slice(0, 25);
     box.hidden = false;
     box.innerHTML = hits.map((h, i) => `<a href="#" data-hit="${i}" style="display:flex;justify-content:space-between;gap:12px;padding:8px 10px;border-top:1px solid var(--line);text-decoration:none;color:var(--text)">
-      <span>${esc(h.label)}${h.available ? '' : ' <span class="stock out">(sold out online)</span>'}</span><strong>${h.price > 0 ? money(h.price) : 'POA'}${h.promo ? ` <span class="sale-tag">${h.promo.percent}% off</span>` : ''}</strong></a>`).join('') || '<p class="muted" style="padding:8px 10px;margin:0">No matches.</p>';
+      <span>${esc(h.label)}${h.available ? '' : ' <span class="stock out">(sold out online)</span>'}</span><strong>${h.price > 0 ? money(h.price) : 'POA'}${h.promo ? ` <span class="sale-tag">${h.promo.tiers ? 'up to ' : ''}${h.promo.percent}% off</span>` : ''}</strong></a>`).join('') || '<p class="muted" style="padding:8px 10px;margin:0">No matches.</p>';
     box.querySelectorAll('[data-hit]').forEach((a) => a.onclick = (e) => {
       e.preventDefault(); const h = hits[+a.dataset.hit];
       const existing = lines.find((l) => l.variantId === h.variantId);
-      if (existing) { existing.qty++; if (!existing.manual && (existing.tiers.length || existing.promo)) existing.price = unitPrice({ price: existing.base, tiers: existing.tiers }, existing.qty, existing.promo); }
+      if (existing) existing.qty++;
       else lines.push({ variantId: h.variantId, description: h.label, price: h.price, base: h.regular, promo: h.promo, tiers: h.tiers, qty: 1, note: '' });
+      repriceLines();
       drawLines(); $('#no-search').select();
     });
   };

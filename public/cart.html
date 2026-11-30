@@ -36,7 +36,13 @@ async function render() {
   const el = document.getElementById('cart');
   if (!rows.length) { el.innerHTML = '<p>Your cart is empty.</p><a class="btn" href="/shop">Continue shopping</a>'; return; }
   await getQuote();
-  rows.forEach((r) => { r.unit = unitPrice(r.variant, r.qty); });
+  // Order-size promotions count everything in the cart that the promotion covers.
+  const promoQty = {};
+  rows.forEach((r) => { const pr = r.variant.promo; if (pr) promoQty[pr.id] = (promoQty[pr.id] || 0) + r.qty; });
+  rows.forEach((r) => { const pr = r.variant.promo; r.pq = pr ? promoQty[pr.id] : r.qty; r.pc = pr ? promoPercent(pr, r.pq) : 0; r.unit = unitPrice(r.variant, r.qty, pr, r.pq); });
+  const promoHint = (r) => { const pr = r.variant.promo; if (!pr || !pr.tiers) return '';
+    const next = pr.tiers.find((t) => r.pq < t.min); if (!next) return '';
+    return `<div class="muted">🏷 ${esc(pr.name)}: add ${next.min - r.pq} more ${esc(pr.unit || 'items')} from this deal for ${next.percent}% off</div>`; };
   const problems = rows.filter((r) => !r.variant.available || !(r.variant.price > 0));
   const itemsTotal = rows.reduce((s, r) => s + r.unit * r.qty, 0);
   const deliveryKnown = fulfilment === 'delivery' && quote && quote.payOnline;
@@ -51,8 +57,9 @@ async function render() {
         <td class="hide-sm"><img src="${esc(r.variant.image || r.product.images[0] || '/img/logo.png')}" alt=""></td>
         <td><a href="/product?handle=${encodeURIComponent(r.product.handle)}">${esc(r.product.title)}</a>
           ${r.variant.options.length && r.variant.title !== r.product.title ? `<div class="muted">${esc(r.variant.title)}</div>` : ''}
-          ${r.unit < r.variant.price ? `<div class="stock">${r.variant.promo && r.unit === salePrice(r.variant) ? `${r.variant.promo.percent}% off – ${esc(r.variant.promo.name)}` : 'Bulk price applied'}: ${money(r.unit)} each (was ${money(r.variant.price)})</div>` : ''}
+          ${r.unit < r.variant.price ? `<div class="stock">${r.pc > 0 && r.unit === Math.round(r.variant.price * (100 - r.pc)) / 100 ? `${r.pc}% off – ${esc(r.variant.promo.name)}${r.variant.promo.tiers ? ` (${r.pq} ${esc(r.variant.promo.unit || 'items')} in this order)` : ''}` : 'Bulk price applied'}: ${money(r.unit)} each (was ${money(r.variant.price)})</div>` : ''}
           ${(r.variant.tiers || []).length && r.qty < r.variant.tiers[0].minQty && r.variant.tiers[0].price < r.unit ? `<div class="muted">Buy ${r.variant.tiers[0].minQty}+ for ${money(r.variant.tiers[0].price)} each</div>` : ''}
+          ${promoHint(r)}
           ${!r.variant.available ? '<div class="error">Sold out – please remove</div>' : ''}</td>
         <td class="hide-sm">${money(r.unit)}</td>
         <td><input type="number" min="1" value="${r.qty}" data-v="${esc(r.variantId)}" class="q" aria-label="Quantity"></td>

@@ -83,7 +83,8 @@ getCatalog().then((cat) => {
     }
     document.getElementById('price').innerHTML = current.price > 0
       ? `<span class="price">${money(salePrice(current))}</span> <span class="muted">inc. GST</span>` +
-        (current.promo && salePrice(current) < current.price ? ` <s class="muted">${money(current.price)}</s><div class="sale-note">🏷 ${current.promo.percent}% off – ${esc(current.promo.name)}${current.promo.ends ? ` · ends ${new Date(current.promo.ends + 'T00:00').toLocaleDateString('en-AU', { day: 'numeric', month: 'short' })}` : ''}</div>` : '') +
+        (current.promo && current.promo.tiers ? `<div class="sale-note">🏷 ${esc(current.promo.name)}: ${esc(tierText(current.promo))}${current.promo.ends ? ` · ends ${new Date(current.promo.ends + 'T00:00').toLocaleDateString('en-AU', { day: 'numeric', month: 'short' })}` : ''}<br><small>Counted across everything in this deal in your order — applied automatically in your cart.</small></div>` : '') +
+        (current.promo && !current.promo.tiers && salePrice(current) < current.price ? ` <s class="muted">${money(current.price)}</s><div class="sale-note">🏷 ${current.promo.percent}% off – ${esc(current.promo.name)}${current.promo.ends ? ` · ends ${new Date(current.promo.ends + 'T00:00').toLocaleDateString('en-AU', { day: 'numeric', month: 'short' })}` : ''}</div>` : '') +
         ((current.tiers || []).length ? `<div class="stock" style="margin-top:4px">Bulk pricing: ${current.tiers.map((t) => `${t.minQty}+ for ${money(t.price)} each`).join(' · ')} — applied automatically in your cart</div>` : '')
       : '<span class="price" style="font-size:22px">Price on request</span>';
     document.getElementById('stock').innerHTML = current.available ? '<span class="stock">✔ In Stock</span>' : '<span class="stock out">Sold Out</span>';
