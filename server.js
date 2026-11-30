@@ -819,6 +819,7 @@ function calendarStop(r, s = {}) {
     example: !!r.is_example,
     notes: r.notes || '',
     delivered: s.status === 'delivered', deliveredAt: s.delivered_at || null, driverNote: s.driver_note || '', photo: !!s.pod_path,
+    tripStartedAt: s.trip_started_at || null, tripReturnedAt: s.trip_returned_at || null,
     packedItems: s.packed_items || [], packed: !!s.packed_at || ['packed', 'delivered'].includes(s.status), packedBy: s.packed_by || '', packingNote: s.packing_note || '',
   };
 }
@@ -910,6 +911,7 @@ app.get('/api/driver/run', async (req, res) => {
         items: (o.items || []).map((i) => ({ quantity: i.quantity, description: i.description, sku: i.sku || '' })),
         notes: o.notes || '',
         delivered: s.status === 'delivered', deliveredAt: s.delivered_at || null, driverNote: s.driver_note || '', photo: !!s.pod_path,
+        tripStartedAt: s.trip_started_at || null, tripReturnedAt: s.trip_returned_at || null,
         packedItems: s.packed_items || [], packed: !!s.packed_at || ['packed', 'delivered'].includes(s.status), packedBy: s.packed_by || '', packingNote: s.packing_note || '',
       });
     }

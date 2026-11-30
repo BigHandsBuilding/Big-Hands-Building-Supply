@@ -175,7 +175,7 @@ async function renderOrders({ quiet = false } = {}) {
             return r.packed_at ? `<br><span class="muted" style="font-size:12px">📦 Packed${r.packed_by ? ' by ' + esc(r.packed_by) : ''} ${new Date(r.packed_at).toLocaleString('en-AU', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}</span>`
               : d ? `<br><span style="font-size:12px;color:#b26a00;font-weight:600">📦 Packing ${d}/${n}</span>` : ''; })()}
           ${statusById[o.id] && statusById[o.id].packing_note ? `<br><span class="error" style="font-size:12px">⚠ Packing: ${esc(statusById[o.id].packing_note)}</span>` : ''}
-          ${statusById[o.id] && statusById[o.id].delivered_at ? `<br><span class="muted" style="font-size:12px">🚚 Delivered ${new Date(statusById[o.id].delivered_at).toLocaleString('en-AU', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}</span>${statusById[o.id].pod_path ? ` <a href="#" data-pod="${esc(statusById[o.id].pod_path)}" style="font-size:12px">📷 photo</a>` : ''}` : ''}
+          ${statusById[o.id] && statusById[o.id].delivered_at ? `<br><span class="muted" style="font-size:12px">🚚 Delivered ${new Date(statusById[o.id].delivered_at).toLocaleString('en-AU', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}</span>${tripText(statusById[o.id])}${statusById[o.id].pod_path ? ` <a href="#" data-pod="${esc(statusById[o.id].pod_path)}" style="font-size:12px">📷 photo</a>` : ''}` : statusById[o.id] && statusById[o.id].trip_started_at ? `<br><span class="status due" style="font-size:12px">🚚 Out for delivery since ${sydTimeOf(statusById[o.id].trip_started_at)}</span>` : ''}
           ${statusById[o.id] && statusById[o.id].driver_note && st(o) !== 'delivered' ? `<br><span class="error" style="font-size:12px">⚠ Driver: ${esc(statusById[o.id].driver_note)}</span>` : ''}</td>
         <td><button class="btn" style="padding:8px 12px;font-size:13px" data-print="${o.id}">🖨 Packing list</button>${o.cancelled ? '' : `<br><button class="btn ghost" style="padding:6px 12px;font-size:13px;margin-top:6px" data-edit="${o.id}">✏️ Edit order</button>
           <br><button class="btn ghost" style="padding:6px 12px;font-size:13px;margin-top:6px" data-myobcopy="${o.id}">📋 Copy for MYOB</button>
@@ -613,6 +613,12 @@ async function showPod(path) {
   window.open(data.signedUrl, '_blank', 'noopener');
 }
 document.addEventListener('click', (e) => { const a = e.target.closest('[data-pod]'); if (!a) return; e.preventDefault(); showPod(a.dataset.pod); });
+// "· trip 1h 20m" from the driver's Start delivery / Back from delivery taps.
+function tripText(x) {
+  if (!x || !x.trip_started_at || !x.trip_returned_at) return '';
+  const m = Math.max(0, Math.round((new Date(x.trip_returned_at) - new Date(x.trip_started_at)) / 60000));
+  return ` <span class="muted" style="font-size:12px">· trip ${m < 60 ? m + ' min' : Math.floor(m / 60) + 'h ' + String(m % 60).padStart(2, '0') + 'm'} (${sydTimeOf(x.trip_started_at)}–${sydTimeOf(x.trip_returned_at)})</span>`;
+}
 const sydTimeOf = (iso) => new Date(iso).toLocaleTimeString('en-AU', { timeZone: 'Australia/Sydney', hour: 'numeric', minute: '2-digit' }).replace(/\s/g, '').toLowerCase();
 const sydDayOf = (iso) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Australia/Sydney' }).format(new Date(iso));
 const itemsToText = (items) => (items || []).map((i) => `${i.quantity} x ${i.description}`).join('\n');
@@ -636,7 +642,8 @@ async function renderDeliveries() {
   const today = sydToday();
   const state = (r) => { const x = stOf['cal:' + r.event_id] || {};
     if (r.cancelled) return '<span class="status">Cancelled in calendar</span>';
-    if (x.status === 'delivered') return `<span class="status paid">Delivered ${x.delivered_at ? sydTimeOf(x.delivered_at) : ''}</span>${x.pod_path ? ` <a href="#" data-pod="${esc(x.pod_path)}">📷 photo</a>` : ''}`;
+    if (x.status === 'delivered') return `<span class="status paid">Delivered ${x.delivered_at ? sydTimeOf(x.delivered_at) : ''}</span>${tripText(x)}${x.pod_path ? ` <a href="#" data-pod="${esc(x.pod_path)}">📷 photo</a>` : ''}`;
+    if (x.trip_started_at) return `<span class="status due">🚚 Out for delivery since ${sydTimeOf(x.trip_started_at)}</span>`;
     const n = (r.items && r.items.length) || 1, d = new Set(x.packed_items || []).size;
     return (x.packed_at ? '<span class="status paid">Packed</span>' : d ? `<span class="status due">Packing ${Math.min(d, n)}/${n}</span>` : '<span class="status due">Not packed</span>') +
       (x.driver_note ? `<br><span class="error" style="font-size:12px">⚠ Driver: ${esc(x.driver_note)}</span>` : '') + (x.packing_note ? `<br><span class="error" style="font-size:12px">⚠ Packing: ${esc(x.packing_note)}</span>` : ''); };

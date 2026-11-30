@@ -37,6 +37,7 @@
   .slot{display:inline-block;background:#127fb5;color:#fff;border-radius:4px;padding:2px 8px;font-weight:700;font-size:15px}
   .tag{display:inline-block;background:#eef6fb;border:1px solid #b9dcee;border-radius:4px;padding:1px 6px;font-size:12px;color:#0b5c84}
   .tag.ex{background:#fff4d6;border-color:#e9b949;color:#7a5200}
+  .onway{background:#e8f4fb;border:2px solid #127fb5;border-radius:6px;padding:10px;font-weight:700;font-size:16px;color:#0b5c84}
   .install{background:#eef6fb;border:1px solid #b9dcee;border-radius:6px;padding:10px 12px;margin:0 0 12px;font-size:14px}
   @media print{ header.site,footer.site,.run-top,.acts,.done-bar,.no-print{display:none!important} .stop{break-inside:avoid;opacity:1!important} }
 </style>
@@ -51,6 +52,8 @@ const splitNote = (d) => { const i = String(d).indexOf(' — NOTE: '); return i 
 const mapsTo = (addr) => 'https://www.google.com/maps/dir/?api=1&travelmode=driving&destination=' + encodeURIComponent(addr);
 const readJSON = (k, dflt) => { try { return JSON.parse(localStorage.getItem(k)) ?? dflt; } catch { return dflt; } };
 const writeJSON = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
+const hm = (t) => new Date(t).toLocaleTimeString('en-AU', { timeZone: 'Australia/Sydney', hour: 'numeric', minute: '2-digit' });
+const dur = (a, b) => { const m = Math.max(0, Math.round((new Date(b) - new Date(a)) / 60000)); return m < 60 ? m + ' min' : Math.floor(m / 60) + 'h ' + String(m % 60).padStart(2, '0') + 'm'; };
 const fmtDay = (d) => new Date(d + 'T00:00').toLocaleDateString('en-AU', { weekday: 'short', day: 'numeric', month: 'short' });
 // Whole run in Google Maps (it takes up to 9 stops in between, so long runs are split into legs).
 function routeLinks(stops, warehouse) {
@@ -100,18 +103,26 @@ async function load(quiet) {
 
 /* ---------- Updates that wait for signal (Delivered taps and packing ticks) ---------- */
 const queue = () => readJSON('bh_driver_queue', []);
-function enqueue(item) { writeJSON('bh_driver_queue', [...queue().filter((q) => !(q.kind === item.kind && q.id === item.id)), { ...item, at: Date.now() }]); }
+function enqueue(item) { writeJSON('bh_driver_queue', [...queue().filter((q) => !(q.kind === item.kind && q.id === item.id && (q.kind !== 'trip' || q.action === item.action))), { at: Date.now(), ...item }]); }
 function applyQueue() {
   for (const q of queue()) {
     for (const list of [data && data.stops, packData && packData.orders]) {
       const o = list && list.find((x) => x.id === q.id); if (!o) continue;
-      if ((q.kind || 'deliver') === 'deliver') { o.delivered = q.delivered; if (q.note) o.driverNote = q.note; o.pending = true; }
+      if (q.kind === 'trip') { applyTrip(o, q); o.pending = true; }
+      else if ((q.kind || 'deliver') === 'deliver') { o.delivered = q.delivered; if (q.note) o.driverNote = q.note; if (!q.delivered && o.tripStartedAt && !o.tripReturnedAt) o.tripReturnedAt = new Date(q.at).toISOString(); o.pending = true; }
       else { o.packedItems = q.items; o.packed = q.done; if (q.note) o.packingNote = q.note; o.pending = true; }
     }
   }
 }
 const isNetErr = (error) => error && /fetch|network|Failed/i.test(error.message || '');
-const send = (q) => (q.kind || 'deliver') === 'deliver'
+function applyTrip(o, q) {
+  const t = new Date(q.at).toISOString();
+  if (q.action === 'start') { o.tripStartedAt = t; o.tripReturnedAt = null; o.delivered = false; }
+  else if (q.action === 'back') { o.tripStartedAt = o.tripStartedAt || t; o.tripReturnedAt = t; o.delivered = true; o.deliveredAt = t; }
+  else { o.tripStartedAt = null; o.tripReturnedAt = null; o.delivered = false; }
+}
+const send = (q) => q.kind === 'trip' ? sb.rpc('driver_trip', { p_order_id: q.id, p_action: q.action, p_at: new Date(q.at).toISOString() })
+  : (q.kind || 'deliver') === 'deliver'
   ? sb.rpc('driver_set_status', { p_order_id: q.id, p_delivered: q.delivered, p_note: q.note || null })
   : sb.rpc('pack_order', { p_order_id: q.id, p_items: q.items, p_done: q.done, p_note: q.note || null });
 let flushing = false;
@@ -125,6 +136,7 @@ async function flushQueue() {
 window.addEventListener('online', () => load(true));
 // Send one update now, or keep it on the phone if there's no signal.
 async function update(item, okMsg, reload = true) {
+  item = { at: Date.now(), ...item };
   if (!navigator.onLine) { enqueue(item); applyQueue(); draw(); return toast('No signal — saved on the phone, it will send automatically'); }
   const { error } = await send(item);
   if (isNetErr(error)) { enqueue(item); applyQueue(); draw(); return toast('No signal — saved on the phone, it will send automatically'); }
@@ -198,10 +210,14 @@ function drawRun() {
   root.querySelectorAll('[data-day]').forEach((b) => b.onclick = () => { const x = new Date(date + 'T12:00'); x.setDate(x.getDate() + +b.dataset.day); go(x.toISOString().slice(0, 10)); });
   root.querySelector('#day').onchange = (e) => go(e.target.value);
   root.querySelector('#today').onclick = () => go(syd());
-  root.querySelectorAll('[data-done]').forEach((b) => b.onclick = () => update({ kind: 'deliver', id: b.dataset.done, delivered: true }, 'Marked delivered — the office can see it'));
-  root.querySelectorAll('[data-photo-done]').forEach((b) => b.onclick = () => takePhoto(b.dataset.photoDone, true));
-  root.querySelectorAll('[data-photo]').forEach((b) => b.onclick = () => takePhoto(b.dataset.photo, false));
-  root.querySelectorAll('[data-undo]').forEach((b) => b.onclick = () => update({ kind: 'deliver', id: b.dataset.undo, delivered: false }, 'Undone'));
+  root.querySelectorAll('[data-photo]').forEach((b) => b.onclick = (e) => { e.preventDefault(); takePhoto(b.dataset.photo, false); });
+  root.querySelectorAll('[data-start]').forEach((b) => b.onclick = () => {
+    const other = data.stops.find((x) => x.tripStartedAt && !x.delivered && x.id !== b.dataset.start);
+    if (other && !confirm(`${other.name} is still marked “on the way”. Start this delivery as well?`)) return;
+    update({ kind: 'trip', action: 'start', id: b.dataset.start }, 'Delivery started — drive safe');
+  });
+  root.querySelectorAll('[data-back]').forEach((b) => b.onclick = () => update({ kind: 'trip', action: 'back', id: b.dataset.back }, 'Welcome back — marked delivered'));
+  root.querySelectorAll('[data-undo]').forEach((b) => b.onclick = (e) => { e.preventDefault(); update({ kind: 'trip', action: 'undo', id: b.dataset.undo }, 'Undone'); });
   root.querySelectorAll('[data-fail]').forEach((b) => b.onclick = () => {
     const note = prompt('What happened? (e.g. nobody home, access blocked) — the office will see this'); if (note === null) return;
     update({ kind: 'deliver', id: b.dataset.fail, delivered: false, note: note || 'Could not deliver' }, 'Saved — the office can see your note');
@@ -223,8 +239,12 @@ function stopHtml(s, i) {
     ${itemsHtml(s)}
     ${s.driverNote && !s.delivered ? `<p class="error" style="margin:6px 0">⚠ ${esc(s.driverNote)}</p>` : ''}
     <div class="done-bar">${s.delivered
-      ? `<span class="paid" style="flex:2">✅ Delivered${s.pending ? ' (will send when back online)' : s.deliveredAt ? ' ' + new Date(s.deliveredAt).toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit' }) : ''}${s.photo ? ' · 📷 photo saved' : ''}</span>${s.photo ? '' : `<button class="btn ghost" data-photo="${esc(s.id)}">📷 Add photo</button>`}<button class="btn ghost" data-undo="${esc(s.id)}">Undo</button>`
-      : `<button class="btn" data-photo-done="${esc(s.id)}">📷 Delivered + photo</button><button class="btn ghost" data-done="${esc(s.id)}">✅ Delivered (no photo)</button><button class="btn ghost" data-fail="${esc(s.id)}">Couldn’t deliver</button>`}</div>
+      ? `<span class="paid" style="flex:2">✅ Delivered${s.tripStartedAt && s.tripReturnedAt ? ` — trip took ${dur(s.tripStartedAt, s.tripReturnedAt)} (${hm(s.tripStartedAt)}–${hm(s.tripReturnedAt)})` : s.deliveredAt ? ' ' + hm(s.deliveredAt) : ''}${s.pending ? ' · will send when back online' : ''}${s.photo ? ' · 📷 photo saved' : ''}</span><button class="btn ghost" data-undo="${esc(s.id)}">Undo</button>`
+      : s.tripStartedAt && !s.tripReturnedAt
+      ? `<div class="onway" style="flex-basis:100%">🚚 On the way since ${hm(s.tripStartedAt)} (${dur(s.tripStartedAt, Date.now())})</div><button class="btn" data-back="${esc(s.id)}">🏁 Back from delivery</button><button class="btn ghost" data-fail="${esc(s.id)}">Couldn’t deliver</button>`
+      : `<button class="btn" data-start="${esc(s.id)}">🚚 Start delivery</button><button class="btn ghost" data-fail="${esc(s.id)}">Couldn’t deliver</button>`}</div>
+    ${s.delivered && !s.photo ? `<p class="no-print" style="margin:6px 0 0;font-size:13px"><a href="#" data-photo="${esc(s.id)}">📷 Add a photo (optional)</a></p>` : ''}
+    ${s.tripStartedAt && !s.tripReturnedAt && !s.delivered ? `<p class="no-print" style="margin:6px 0 0;font-size:13px"><a href="#" data-undo="${esc(s.id)}">Started by mistake? Undo</a></p>` : ''}
   </div>`;
 }
 
