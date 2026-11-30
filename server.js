@@ -42,8 +42,10 @@ app.get('/product', async (req, res) => {
   res.set('Cache-Control', 'public, max-age=60, s-maxage=300, stale-while-revalidate=600');
   if (!p) return res.status(404).type('html').send(productTemplate.replace('<title>Product – Big Hands Building Supply</title>', '<title>Product not found – Big Hands Building Supply</title><meta name="robots" content="noindex">'));
   const b = siteBase(req), url = `${b}/product?handle=${encodeURIComponent(p.handle)}`;
-  const sum = p.summary || '';
-  const long = sum.length >= 80 ? sum : `${p.title}${sum ? ' – ' + sum.replace(/[.\s]+$/, '') : ''}. Buy online from Big Hands Building Supplies in Auburn NSW: pick up or delivery across Sydney.`;
+  // Thin descriptions get the product's options added (e.g. "Size: 40*80, 50*50…"), so the search snippet says something useful.
+  const opts = p.options.map((name, i) => `${name}: ${[...new Set(p.variants.map((v) => v.options[i]).filter(Boolean))].slice(0, 6).join(', ')}`).join('; ');
+  const sum = (p.summary || '').length >= 80 || p.variants.length < 2 ? (p.summary || '') : [p.summary, opts].filter(Boolean).join('. ');
+  const long = (p.summary || "").length >= 80 ? sum : `${p.title}${sum ? ' – ' + sum.replace(/[.\s]+$/, '') : ''}. Buy online from Big Hands Building Supplies in Auburn NSW: pick up or delivery across Sydney.`;
   const desc = long.length > 158 ? long.slice(0, 157).replace(/\s+\S*$/, '') + '…' : long;
   const img = p.images[0] ? (p.images[0].startsWith('http') ? p.images[0] : b + p.images[0]) : '';
   const promo = promoFor(p, await activePromotions());

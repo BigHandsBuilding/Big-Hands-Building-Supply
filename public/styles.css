@@ -329,3 +329,5 @@ table.admin td { padding: 8px; border-bottom: 1px solid var(--line); vertical-al
 .also-need a:hover span:nth-child(2){color:var(--brand)}
 .wait{font-size:12px;font-weight:600;padding:2px 8px;border-radius:10px;background:#eef1f4;color:#555;vertical-align:middle}
 .wait.act{background:#fdecea;color:#b3261e}
+.opt-table{border-collapse:collapse;margin:6px 0}.opt-table th{text-align:left;vertical-align:top;padding:6px 14px 6px 0;white-space:nowrap;font-weight:600}.opt-table td{padding:4px 0}
+.opt-chip{display:inline-block;border:1px solid var(--line);border-radius:4px;padding:2px 8px;margin:2px 4px 2px 0;font-size:14px}
