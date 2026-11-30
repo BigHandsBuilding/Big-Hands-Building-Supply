@@ -201,3 +201,6 @@ function searchProducts(products, query) {
   const near = scored.filter((x) => x.hits > 0).sort((a, b) => b.hits - a.hits || b.score - a.score);
   return { list: near.map((x) => x.p), exact: false };
 }
+
+// Browser-tab icon on every page (the Big Hands logo).
+if (!document.querySelector("link[rel~=icon]")) { const l = document.createElement("link"); l.rel = "icon"; l.type = "image/png"; l.href = "/img/icon-192.png"; document.head.appendChild(l); }
