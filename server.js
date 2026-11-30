@@ -860,6 +860,7 @@ app.get('/api/driver/pack', async (req, res) => {
       if (o.fulfilment === 'delivery' && date && date > tomorrow) continue;
       list.push({ id: o.id, reference: o.reference, origin: o.origin, name: o.customer.name || '', fulfilment: o.fulfilment,
         deliveryDate: date, suburb: (String(o.address).split(',').slice(-1)[0] || '').trim(),
+        _myob: s.myob_ref || '',
         window: s.delivery_window_start && s.delivery_window_end ? windowText(toMin(s.delivery_window_start), toMin(s.delivery_window_end)) : '', notes: o.notes || '', created: o.created,
         items: (o.items || []).map((i) => ({ quantity: i.quantity, description: i.description, sku: i.sku || '' })),
         packedItems: s.packed_items || [], packed: !!s.packed_at || s.status === 'packed', packedBy: s.packed_by || '', packingNote: s.packing_note || '' });
@@ -869,6 +870,7 @@ app.get('/api/driver/pack', async (req, res) => {
     for (const r of cal) {
       const s = cst['cal:' + r.event_id] || {};
       if (s.status === 'delivered' || s.status === 'cancelled') continue;
+      if (list.some((x) => refDigits(x._myob).some((n) => invRefs(r).includes(n)))) continue; // same order as a website order entered in MYOB
       const c = calendarStop(r, s);
       list.push({ id: c.id, reference: c.reference, origin: 'calendar', booked: true, name: r.customer_name || '', fulfilment: 'delivery', deliveryDate: sydDay(r.starts_at),
         window: c.window, suburb: r.suburb || '', notes: c.notes, created: new Date(r.starts_at).getTime() / 1000, items: c.items,
@@ -876,7 +878,7 @@ app.get('/api/driver/pack', async (req, res) => {
     }
     const rank = (x) => x.fulfilment === 'delivery' ? (x.deliveryDate === today ? 0 : x.deliveryDate === tomorrow ? 1 : 3) : 2;
     list.sort((a, b) => a.packed - b.packed || rank(a) - rank(b) || a.created - b.created);
-    res.json({ today, tomorrow, orders: list });
+    res.json({ today, tomorrow, orders: list.map(({ _myob, ...x }) => x) });
   } catch (err) {
     console.error('driver pack error:', err.message);
     res.status(500).json({ error: 'Could not load orders to pack: ' + err.message });
@@ -911,6 +913,7 @@ app.get('/api/driver/run', async (req, res) => {
         pos: place ? { lat: place.lat, lng: place.lng } : null,
         items: (o.items || []).map((i) => ({ quantity: i.quantity, description: i.description, sku: i.sku || '' })),
         notes: o.notes || '',
+        _myob: s.myob_ref || '',
         ...(s.delivery_window_start && s.delivery_window_end ? { startsAt: sydIso(date, toMin(s.delivery_window_start)), window: windowText(toMin(s.delivery_window_start), toMin(s.delivery_window_end)) } : {}),
         delivered: s.status === 'delivered', deliveredAt: s.delivered_at || null, driverNote: s.driver_note || '', photo: !!s.pod_path,
         tripStartedAt: s.trip_started_at || null, tripReturnedAt: s.trip_returned_at || null, tripPrevStartedAt: s.trip_prev_started_at || null, signoff: s.signoff || null, signedAt: s.signed_at || null,
@@ -922,9 +925,12 @@ app.get('/api/driver/run', async (req, res) => {
     for (const r of cal) {
       const s = cst['cal:' + r.event_id] || {};
       if (s.status === 'cancelled') continue;
+      // Same order entered from the website into MYOB and also booked in the calendar: show it once (the website order, with the booked time).
+      const twin = stops.find((x) => x.origin !== 'calendar' && refDigits(x._myob).some((n) => invRefs(r).includes(n)));
+      if (twin) { if (!twin.startsAt) { const c = calendarStop(r, s); twin.startsAt = r.starts_at; twin.window = c.window; } if (!twin.address && (r.address || r.location)) twin.address = r.address || r.location; continue; }
       stops.push({ ...calendarStop(r, s), pos: placeFor(r.address || r.location, r.suburb) });
     }
-    res.json({ date, stops: planRun(stops).map(({ pos, startsAt, ...rest }) => rest), unscheduled, warehouse: delivery.rules.origin.label });
+    res.json({ date, stops: planRun(stops).map(({ pos, startsAt, _myob, ...rest }) => rest), unscheduled, warehouse: delivery.rules.origin.label });
   } catch (err) {
     console.error('driver run error:', err.message);
     res.status(500).json({ error: 'Could not load today’s deliveries: ' + err.message });
@@ -993,6 +999,7 @@ function planDay(day, stops) {
   const usedMin = busy.reduce((n, [a, b]) => n + (b - a), 0);
   return { open: fmtClock(hours.open), close: fmtClock(hours.close), closed: !dayHours(day), usedMin, availMin: hours.close - hours.open };
 }
+const refDigits = (t) => String(t || '').match(/\d{4,}/g) || [];
 const statusSummary = (s = {}) => ({
   status: s.status || 'new', packed: !!s.packed_at || ['packed', 'delivered'].includes(s.status), packedCount: (s.packed_items || []).length,
   delivered: s.status === 'delivered', tripStartedAt: s.trip_started_at || null, tripReturnedAt: s.trip_returned_at || null,
@@ -1018,7 +1025,7 @@ app.get('/api/office/schedule', async (req, res) => {
       const ws = toMin(s.delivery_window_start), we = toMin(s.delivery_window_end);
       const stop = { kind: 'order', id: o.id, reference: o.reference, name: o.customer.name || '', phone: o.customer.phone || '', email: o.customer.email || '',
         address: o.address || '', suburb: pc && POSTCODES[pc] ? (POSTCODES[pc].suburbs || [])[0] || '' : '', km, ...est,
-        items: (o.items || []).length, paid: !!o.paid, created: o.created, date: s.delivery_date || null,
+        items: (o.items || []).length, paid: !!o.paid, created: o.created, date: s.delivery_date || null, myobRef: s.myob_ref || '',
         window: ws != null && we != null ? { start: ws, end: we, text: windowText(ws, we) } : null, ...statusSummary(s) };
       if (!s.delivery_date) { if (s.status !== 'delivered') needsDate.push(stop); continue; }
       if (byDay[s.delivery_date]) byDay[s.delivery_date].push(stop);
@@ -1032,14 +1039,75 @@ app.get('/api/office/schedule', async (req, res) => {
         subject: r.subject, name: r.customer_name || '', phone: r.phone || '', address: r.address || r.location || '', suburb: r.suburb || '', km, ...est,
         cancelled: r.cancelled, example: r.is_example, cal: r, date: day, window: { start: ws, end: we, text: windowText(ws, we) }, ...statusSummary(s) });
     }
+    // Link calendar bookings to website orders entered in MYOB under the same invoice number (planned once, flagged once).
+    const byRef = {};
+    for (const x of [...needsDate, ...Object.values(byDay).flat()]) if (x.kind === 'order') for (const n of refDigits(x.myobRef)) byRef[n] = x;
+    const calSeen = {};
+    for (const x of Object.values(byDay).flat()) if (x.kind === 'calendar' && !x.cancelled) for (const n of refDigits(x.reference)) {
+      if (byRef[n]) x.dupOf = { reference: byRef[n].reference, date: byRef[n].date };
+      if (calSeen[n] && calSeen[n] !== x.id) x.dupCal = n; else calSeen[n] = x.id;
+    }
     const out = days.map((d) => {
-      const stops = byDay[d].filter((x) => !x.cancelled);
+      const stops = byDay[d].filter((x) => !x.cancelled && !x.dupOf);
       const plan = planDay(d, stops);
       const all = [...byDay[d]].sort((a, b) => (a.window ? a.window.start : a.suggestion && a.suggestion.fits ? toMin(a.suggestion.start) : 9999) - (b.window ? b.window.start : b.suggestion && b.suggestion.fits ? toMin(b.suggestion.start) : 9999));
       return { date: d, ...plan, stops: all };
     });
+    // ---- Things that need someone's attention (shown at the top of the Deliveries tab, and as a count on the tab) ----
+    const attention = [], add = (level, text, extra = {}) => attention.push({ level, text, ...extra });
+    const label = (x) => x.kind === 'order' ? `#${x.reference} ${x.name}`.trim() : `${x.subject || x.reference}${x.name ? ' (' + x.name + ')' : ''}`;
+    // 1. Is the hourly Outlook copy still running? (Mon–Sat 7am–5pm)
+    const [imp] = await sbAsUser(req, 'settings?key=eq.email_import_last&select=value');
+    const [lastCal] = await sbAsUser(req, 'calendar_deliveries?is_example=eq.false&select=synced_at&order=synced_at.desc&limit=1');
+    const lastSync = Math.max(imp ? Date.parse(String(imp.value).replace(/"/g, '')) || 0 : 0, lastCal ? Date.parse(lastCal.synced_at) : 0);
+    const nowSyd = new Date(new Date().toLocaleString('en-US', { timeZone: 'Australia/Sydney' })), hr = nowSyd.getHours(), dow = nowSyd.getDay();
+    if (dow !== 0 && hr >= 9 && hr < 18 && Date.now() - lastSync > 2.5 * 3600e3)
+      add('warn', `The hourly copy from Outlook (enquiry emails and calendar deliveries) last ran ${lastSync ? Math.round((Date.now() - lastSync) / 3600e3) + ' hours ago' : 'never'}. New calendar bookings may be missing — check the scheduled task “Import enquiry emails into the website” in Claude, and that the Microsoft 365 connection is still signed in.`);
+    // 2. Today and tomorrow: is everything ready to go out?
+    for (const day of out.slice(0, 2)) {
+      const when = day.date === today ? 'today' : 'tomorrow';
+      for (const x of day.stops) {
+        if (x.cancelled || x.delivered) continue;
+        const where = { id: x.id, date: day.date };
+        if (x.dupOf) { add('info', `${label(x)} ${when} is the same order as website order #${x.dupOf.reference} (same MYOB invoice) — it’s shown once on the driver’s run.`, where); continue; }
+        if (x.dupCal) add('warn', `Invoice ${x.dupCal} is booked more than once in the calendar (${label(x)}). Delete the extra booking in Outlook.`, where);
+        if (!x.address || (x.kind === 'calendar' && !x.cal.address && !x.cal.location)) add('warn', `${label(x)} (${when}) has no street address — the driver only has the suburb.`, where);
+        if (!x.phone) add('warn', `${label(x)} (${when}) has no phone number for the driver.`, where);
+        if (x.kind === 'order' && !x.paid) add('warn', `${label(x)} goes out ${when} but isn’t paid yet — send the payment link and confirm payment before it’s loaded.`, where);
+        if (x.clash) add('warn', `${label(x)} (${when}): time clash — ${x.clash}.`, where);
+        if (x.kind === 'order' && !x.window) add('info', `${label(x)} (${when}) has no delivery time yet.`, where);
+        if (x.kind === 'order' && x.window && x.email && !x.noticeSentAt) add('info', `${label(x)} (${when}) hasn’t been emailed their delivery time.`, where);
+        if (x.kind === 'calendar' && !(x.cal.items && x.cal.items.length) && !x.dupOf) add('info', `${label(x)} (${when}) has no packing list typed in — the customer will sign for “everything on the invoice” instead of item by item.`, where);
+      }
+    }
+    for (const x of needsDate) add('warn', `Delivery order ${label(x)} has no delivery day yet${x.paid ? '' : ' (and isn’t paid)'}.`, { id: x.id });
+    // 3. Last 14 days: failed deliveries, missing items, unfinished trips, website orders not entered in MYOB.
+    const since = new Date(Date.now() - 14 * 864e5).toISOString();
+    const recent = await sbAsUser(req, `order_status?updated_at=gte.${since}&select=order_id,status,trip_started_at,trip_returned_at,driver_note,signoff,signed_at,delivery_date,issue_resolved_at,myob_entered_at,delivered_at`);
+    const calNames = {};
+    const calIds = recent.filter((r) => r.order_id.startsWith('cal:')).map((r) => r.order_id.slice(4));
+    if (calIds.length) for (const c of await sbAsUser(req, `calendar_deliveries?event_id=in.${encodeURIComponent(`(${calIds.map((i) => `"${i}"`).join(',')})`)}&select=event_id,subject,customer_name`)) calNames['cal:' + c.event_id] = c.subject + (c.customer_name ? ` (${c.customer_name})` : '');
+    const orderById = Object.fromEntries(orders.map((o) => [o.id, o]));
+    const nameOf = (id) => calNames[id] || (orderById[id] ? `#${orderById[id].reference} ${orderById[id].customer.name || ''}`.trim() : id.slice(-8));
+    const after = (t, r) => t && (!r.issue_resolved_at || Date.parse(r.issue_resolved_at) < Date.parse(t));
+    const todayStart = Date.parse(sydIso(today, 0));
+    for (const r of recent) {
+      if (r.trip_returned_at && r.status !== 'delivered' && !(r.trip_started_at && Date.parse(r.trip_started_at) > Date.parse(r.trip_returned_at)) && after(r.trip_returned_at, r))
+        add('warn', `Couldn’t deliver ${nameOf(r.order_id)} on ${sydDay(r.trip_returned_at)}${r.driver_note ? ` — “${r.driver_note}”` : ''}. Rebook it with the customer.`, { id: r.order_id, resolvable: true });
+      if (r.signoff && (r.signoff.items || []).some((i) => !i.received) && after(r.signed_at, r))
+        add('warn', `${r.signoff.name} reported items missing or damaged on ${nameOf(r.order_id)}${r.signoff.note ? ` — “${r.signoff.note}”` : ''}. Arrange the replacement or credit.`, { id: r.order_id, resolvable: true, docket: true });
+      if (r.trip_started_at && !r.trip_returned_at && Date.parse(r.trip_started_at) < todayStart && after(r.trip_started_at, r))
+        add('warn', `The driver never tapped “Back” for ${nameOf(r.order_id)} (left ${sydDay(r.trip_started_at)} ${sydTime(r.trip_started_at)}). Fix the time under Staff → Driver hours & pay so pay is right.`, { id: r.order_id, resolvable: true });
+    }
+    for (const o of orders) {
+      const s = st[o.id] || {};
+      if (o.cancelled || s.status === 'cancelled' || s.myob_entered_at || !o.paid && s.status !== 'delivered' && s.status !== 'collected') continue;
+      if (Date.now() / 1000 - o.created > 2 * 86400) add('info', `Order #${o.reference} ${o.customer.name || ''} isn’t marked as entered in MYOB yet (${Math.floor((Date.now() / 1000 - o.created) / 86400)} days old).`, { id: o.id });
+    }
+    const openShifts = await sbAsUser(req, `driver_shifts?ended_at=is.null&work_date=lt.${today}&select=id,work_date`);
+    for (const x of openShifts) add('warn', `The driver didn’t clock off on ${x.work_date}. Set the finish time under Staff → Driver hours & pay.`);
     needsDate.sort((a, b) => a.created - b.created);
-    res.json({ today, planning: PLAN, needsDate, days: out });
+    res.json({ today, planning: PLAN, needsDate, days: out, attention });
   } catch (err) {
     console.error('schedule error:', err.message);
     res.status(500).json({ error: 'Could not load the delivery schedule: ' + err.message });

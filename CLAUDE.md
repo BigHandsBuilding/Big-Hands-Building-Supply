@@ -21,3 +21,14 @@
 ## Checking changes
 - Test locally with a fake Stripe (no real orders) and Playwright before pushing; then confirm on the live site.
 - Never create real Stripe orders or customers when testing.
+
+## Deliveries & driver (added Nov 2026)
+- Deliveries come from two places: website/phone orders (Stripe, order desk, `order_status.delivery_date` + 2-hour window) and
+  MYOB deliveries booked in Outlook ("Inv45740/Suburb"), copied hourly into `calendar_deliveries` by the scheduled task
+  "Import enquiry emails into the website". Office sees both in the Deliveries tab (`/api/office/schedule`), with a "Needs attention" list.
+- A website order entered in MYOB stores `order_status.myob_ref`; a calendar booking with the same invoice number is treated as the same delivery.
+- Driver app `/driver` (PWA): only the `driver` role can clock on/off, start/finish trips and take customer sign-offs (enforced in the
+  database); office logins get a read-only view. Driver pay = warehouse hours (shift − break − trips) × hourly rate + fee per delivery
+  (Staff tab → Driver hours & pay; rates in `driver_pay_rates`, office-only).
+- Customers pay before delivery — the driver never collects money.
+

@@ -34,6 +34,7 @@ async function start() {
   });
   renderOrders();
   updateBadges();
+  refreshDeliveryBadge(); setInterval(() => { if (!document.hidden && currentTab !== 'deliveries') refreshDeliveryBadge(); }, 600000);
   // Check for new orders and enquiries every minute (skipped while someone is typing or choosing).
   setInterval(() => {
     if (document.hidden || document.querySelector('#tab input:focus, #tab select:focus, #tab textarea:focus')) return;
@@ -179,7 +180,7 @@ async function renderOrders({ quiet = false } = {}) {
           ${statusById[o.id] && statusById[o.id].driver_note && st(o) !== 'delivered' ? `<br><span class="error" style="font-size:12px">⚠ Driver: ${esc(statusById[o.id].driver_note)}</span>` : ''}</td>
         <td><button class="btn" style="padding:8px 12px;font-size:13px" data-print="${o.id}">🖨 Packing list</button>${o.cancelled ? '' : `<br><button class="btn ghost" style="padding:6px 12px;font-size:13px;margin-top:6px" data-edit="${o.id}">✏️ Edit order</button>
           <br><button class="btn ghost" style="padding:6px 12px;font-size:13px;margin-top:6px" data-myobcopy="${o.id}">📋 Copy for MYOB</button>
-          <br><label class="muted" style="font-size:12px;display:inline-flex;gap:4px;align-items:center;margin-top:6px"><input type="checkbox" data-myob="${o.id}" ${inMyob(o) ? 'checked' : ''}> Entered in MYOB${inMyob(o) ? ` ${new Date(statusById[o.id].myob_entered_at).toLocaleDateString('en-AU')}` : ''}</label>`}</td></tr>`;
+          <br><label class="muted" style="font-size:12px;display:inline-flex;gap:4px;align-items:center;margin-top:6px"><input type="checkbox" data-myob="${o.id}" ${inMyob(o) ? 'checked' : ''}> Entered in MYOB${inMyob(o) ? ` ${new Date(statusById[o.id].myob_entered_at).toLocaleDateString('en-AU')}${statusById[o.id].myob_ref ? ' · Inv ' + esc(statusById[o.id].myob_ref) : ''}` : ''}</label>`}</td></tr>`;
     }).join('') || `<tr><td colspan="6">${q ? 'No orders match your search.' : 'No orders here.'}</td></tr>`;
     document.querySelectorAll('[data-status]').forEach((el) => el.onchange = () => saveStatus(el.dataset.status, { status: el.value }).then(() => { draw(); updateBadges(); }));
     document.querySelectorAll('[data-date]').forEach((el) => el.onchange = () => saveStatus(el.dataset.date, { delivery_date: el.value || null, delivery_window_start: null, delivery_window_end: null, notice_sent_at: null }).then(() => renderOrders()));
@@ -188,7 +189,14 @@ async function renderOrders({ quiet = false } = {}) {
     document.querySelectorAll('[data-edit]').forEach((el) => el.onclick = () => openNewOrder({ edit: orders.find((o) => o.id === el.dataset.edit) }));
     document.querySelectorAll('[data-myobcopy]').forEach((el) => el.onclick = () => copyForMyob(orders.find((o) => o.id === el.dataset.myobcopy)));
     document.querySelectorAll('[data-myob]').forEach((el) => el.onchange = async () => {
-      await saveStatus(el.dataset.myob, { myob_entered_at: el.checked ? new Date().toISOString() : null });
+      // Ask for the MYOB invoice number: it links this order to its Outlook calendar booking ("Inv45740/…") so it isn't delivered twice.
+      let ref = null;
+      if (el.checked) {
+        ref = prompt('MYOB invoice number for this order (e.g. 45740)?\n\nThis links it to the delivery booking in the Outlook calendar, so it only shows once on the driver’s run.', (statusById[el.dataset.myob] || {}).myob_ref || '');
+        if (ref === null) { el.checked = false; return; }
+        ref = ref.trim().slice(0, 40) || null;
+      }
+      await saveStatus(el.dataset.myob, { myob_entered_at: el.checked ? new Date().toISOString() : null, myob_ref: el.checked ? ref : null });
       renderOrders({ quiet: true });
     });
     document.querySelectorAll('[data-settle]').forEach((el) => el.onclick = async (e) => {
@@ -697,6 +705,7 @@ async function renderDeliveries() {
     d = await r.json(); if (!r.ok) throw new Error(d.error || 'Could not load');
   } catch (e) { if (seq === tabSeq) tab.innerHTML = `<p class="error">${esc(friendlyError(e))}</p>`; return; }
   if (seq !== tabSeq) return;
+  setDeliveryBadge(d.attention);
   const today = d.today, tomorrow = d.days[1] && d.days[1].date;
   const dayName = (day) => new Date(day + 'T00:00').toLocaleDateString('en-AU', { weekday: 'long', day: 'numeric', month: 'long' }) + (day === today ? ' (today)' : day === tomorrow ? ' (tomorrow)' : '');
   const kmText = (x) => x.km != null ? `~${Math.round(x.km)} km · trip ~${Math.round(x.tripMin / 15) * 15 >= 60 ? (Math.round(x.tripMin / 15) * 15 / 60).toFixed(2).replace(/\.?0+$/, '') + ' h' : x.tripMin + ' min'}` : 'distance unknown';
@@ -707,12 +716,13 @@ async function renderDeliveries() {
     const ref = x.kind === 'order' ? `#${esc(x.reference)}` : esc(x.subject || x.reference);
     const when = x.window ? `<strong>${esc(x.window.text)}</strong>` : x.suggestion && x.suggestion.fits ? `<span class="muted">No time set — suggest <strong>${esc(x.suggestion.text)}</strong> (leave ~${esc(x.suggestion.depart)})</span>` : x.suggestion ? '<span class="error">⚠ Doesn’t fit this day — move it or set a time</span>' : '<span class="muted">No time set</span>';
     const docket = x.signed ? ` <a href="#" data-docket="${esc(x.id)}">✍ signed docket${x.signedShort ? ' ⚠' : ''}</a>` : '';
-    return `<div class="sched-stop${x.cancelled ? ' cancelled' : ''}${x.delivered ? ' done' : ''}">
+    return `<div class="sched-stop${x.cancelled ? ' cancelled' : ''}${x.delivered ? ' done' : ''}" data-stop-id="${esc(x.id)}">
       <div class="sched-when">${x.cancelled ? '<span class="status">Cancelled in calendar</span>' : when}</div>
       <div class="sched-main"><span class="status ${x.kind === 'order' ? 'paid' : ''}" style="font-size:11px">${x.kind === 'order' ? 'Website / phone order' : x.example ? 'Example' : 'Calendar (MYOB)'}</span>
         <strong>${ref}</strong> ${esc(x.name)}${x.phone ? ` · ${esc(x.phone)}` : ''}<br>
         <span class="muted">${esc(x.address || x.suburb || 'No address')} · ${kmText(x)}</span>${x.kind === 'order' && !x.paid ? ' <span class="status unpaid">Not paid yet</span>' : ''}
         ${missingInfo(x) ? ' <span class="status due">Needs address/phone</span>' : ''}
+        ${x.dupOf ? `<br><span class="error" style="font-size:13px">⚠ Same MYOB invoice as website order #${esc(x.dupOf.reference)} — shown once on the driver’s run.</span>` : ''}
         ${x.clash ? `<br><span class="error" style="font-size:13px">⚠ Time clash: ${esc(x.clash)}. Move one of them.</span>` : ''}${x.late ? '<br><span class="error" style="font-size:13px">⚠ Likely to finish after closing time.</span>' : ''}<br>
         ${progressChips(x)}${docket}${x.photo ? ` <a href="#" data-pod="${esc(x.photo)}">📷</a>` : ''}${x.driverNote && !x.delivered ? ` <span class="error" style="font-size:12px">⚠ Driver: ${esc(x.driverNote)}</span>` : ''}</div>
       <div class="sched-acts">${x.kind === 'order' && !x.delivered ? `
@@ -740,6 +750,7 @@ async function renderDeliveries() {
       .sched-acts{display:flex;flex-direction:column;gap:6px;align-items:flex-end;font-size:13px}.sched-acts label{display:flex;gap:6px;align-items:center}
       .loadbar{flex:1;min-width:140px;height:8px;background:var(--line);border-radius:4px;overflow:hidden}.loadbar span{display:block;height:8px;background:var(--brand)}
       @media (max-width:760px){.sched-stop{grid-template-columns:1fr}.sched-acts{align-items:flex-start}}</style>
+    ${attentionHtml(d.attention)}
     <div class="info-box" style="margin-bottom:16px">Every delivery in one place: website &amp; phone orders (from the order desk) and MYOB deliveries booked in the Outlook calendar (copied in every hour). Give website orders a day and a 2-hour time window here — they go straight onto the driver’s app. Suggested times assume each delivery is a round trip from Auburn at about ${d.planning.kmh} km/h plus ${d.planning.unloadMin} min unloading and ${d.planning.loadMin} min loading.</div>
     ${d.needsDate.length ? `<div class="sched-day" style="border-color:#e9b949"><h3 style="background:#fff8e1">⚠ ${d.needsDate.length} delivery order${d.needsDate.length === 1 ? '' : 's'} need${d.needsDate.length === 1 ? 's' : ''} a delivery day</h3>${d.needsDate.map((x) => stopHtml(x, null)).join('')}</div>` : ''}
     ${shown.map((day) => { const live = day.stops.filter((x) => !x.cancelled), pct = Math.min(100, Math.round(day.usedMin / day.availMin * 100));
@@ -791,6 +802,34 @@ async function renderDeliveries() {
     const { error } = await sb.from('calendar_deliveries').delete().eq('event_id', b.dataset.delEx);
     if (error) return alert(friendlyError(error)); toast('Example deleted'); reload();
   });
+  tab.querySelectorAll('[data-resolve]').forEach((b) => b.onclick = async () => {
+    if (!confirm('Mark this as sorted? It will drop off the list (it comes back if the same thing happens again).')) return;
+    const err = await saveSched(b.dataset.resolve, { issue_resolved_at: new Date().toISOString(), issue_resolved_by: (await Auth.profile()).email });
+    if (err) return alert(err); toast('Marked as sorted'); reload();
+  });
+  tab.querySelectorAll('[data-jump]').forEach((a) => a.onclick = (e) => {
+    e.preventDefault(); const el = tab.querySelector(`[data-stop-id="${CSS.escape(a.dataset.jump)}"]`);
+    if (el) { el.scrollIntoView({ behavior: 'smooth', block: 'center' }); el.style.outline = '3px solid #e9b949'; setTimeout(() => el.style.outline = '', 2500); }
+  });
+}
+// The "Needs attention" list: anything likely to cause a slip-up (missing details, unpaid, clashes, failed deliveries…).
+function attentionHtml(list) {
+  if (!list || !list.length) return '<div class="info-box" style="margin-bottom:16px;background:#eaf6ec;border-color:#9fd3a9">✅ Nothing needs attention for today or tomorrow.</div>';
+  const warn = list.filter((x) => x.level === 'warn'), info = list.filter((x) => x.level !== 'warn');
+  const row = (x) => `<li style="margin:6px 0">${x.level === 'warn' ? '⚠' : 'ℹ'} ${esc(x.text)}
+      ${x.id && x.date ? ` <a href="#" data-jump="${esc(x.id)}" style="font-size:13px">show</a>` : ''}${x.docket ? ` <a href="#" data-docket="${esc(x.id)}" style="font-size:13px">docket</a>` : ''}${x.resolvable ? ` <button class="remove" data-resolve="${esc(x.id)}">Mark sorted</button>` : ''}</li>`;
+  return `<div class="sched-day" style="border-color:${warn.length ? '#d93025' : '#e9b949'};padding:10px 14px">
+    <strong style="font-size:17px">${warn.length ? `⚠ ${warn.length} thing${warn.length === 1 ? '' : 's'} need${warn.length === 1 ? 's' : ''} attention` : 'Worth a look'}</strong>
+    <ul style="margin:6px 0 0;padding-left:4px;list-style:none">${warn.map(row).join('')}</ul>
+    ${info.length ? `<details style="margin-top:6px"><summary class="muted" style="cursor:pointer">${info.length} smaller reminder${info.length === 1 ? '' : 's'}</summary><ul style="margin:6px 0 0;padding-left:4px;list-style:none">${info.map(row).join('')}</ul></details>` : ''}</div>`;
+}
+function setDeliveryBadge(list) {
+  const n = (list || []).filter((x) => x.level === 'warn').length, b = root.querySelector('[data-tab=deliveries]');
+  if (b) b.textContent = n ? `Deliveries (⚠ ${n})` : 'Deliveries';
+}
+async function refreshDeliveryBadge() {
+  try { const s = await Auth.session(); const r = await fetch('/api/office/schedule', { headers: { Authorization: 'Bearer ' + s.access_token } });
+    if (r.ok) setDeliveryBadge((await r.json()).attention); } catch {}
 }
 
 /* ================= Driver pay ================= */
