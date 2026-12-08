@@ -32,7 +32,13 @@ async function start() {
     root.querySelectorAll('[data-tab]').forEach((x) => x.classList.toggle('active', x === b));
     currentTab = b.dataset.tab; tabs[b.dataset.tab]();
   });
-  renderOrders();
+  // Coming back from the MYOB login page: open Settings and finish connecting.
+  if (location.hash.startsWith('#myob-return')) {
+    const q = new URLSearchParams(location.hash.split('?')[1] || '');
+    history.replaceState(null, '', location.pathname);
+    root.querySelectorAll('[data-tab]').forEach((x) => x.classList.toggle('active', x.dataset.tab === 'settings'));
+    currentTab = 'settings'; renderSettings(q);
+  } else renderOrders();
   updateBadges();
   setupAssistant();
   refreshDeliveryBadge(); setInterval(() => { if (!document.hidden && currentTab !== 'deliveries') refreshDeliveryBadge(); }, 600000);
@@ -1363,7 +1369,7 @@ async function renderGallery() {
 }
 
 /* ================= Settings ================= */
-function renderSettings() {
+function renderSettings(myobReturn) {
   ++tabSeq;
   const tab = document.getElementById('tab');
   tab.innerHTML = `<form class="form" id="set" style="max-width:420px;grid-template-columns:1fr">
@@ -1382,6 +1388,7 @@ function renderSettings() {
   box.innerHTML = `<strong>Website logo / design files</strong><br><span class="muted">Upload the original logo file (PNG, the bigger the better — e.g. “Big Hands Building Supply Supply Logo (1).png” from Dropbox → D Marketing → Media → Marketing Resources). It’s stored as-is; Claude then puts it on the website.</span>
     <p style="margin:10px 0 0"><input type="file" id="s-logo" accept="image/png,image/webp,image/jpeg"> <span id="s-logo-msg" class="muted"></span></p>`;
   tab.appendChild(box);
+  renderMyob(tab, myobReturn);
   document.getElementById('s-logo').onchange = async (e) => {
     const f = e.target.files[0], msg = document.getElementById('s-logo-msg'); if (!f) return;
     if (f.size > 3 * 1024 * 1024) return msg.textContent = 'That file is over 3 MB — please use a smaller copy.';
@@ -1392,6 +1399,64 @@ function renderSettings() {
   };
 }
 
+
+/* ---- MYOB connection (Settings) ---- */
+async function myobApi(path, opts = {}) {
+  const s = await Auth.session();
+  const r = await fetch('/api/office/myob/' + path, { ...opts, headers: { Authorization: 'Bearer ' + s.access_token, 'Content-Type': 'application/json' } });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.error || 'MYOB request failed');
+  return d;
+}
+async function renderMyob(tab, ret) {
+  const box = document.createElement('div');
+  box.className = 'info-box'; box.id = 'myob-box'; box.style.cssText = 'max-width:620px;margin-top:24px';
+  box.innerHTML = '<strong>MYOB</strong><p class="muted" style="margin:6px 0 0">Checking…</p>';
+  tab.appendChild(box);
+  const seq = tabSeq;
+  const draw = async (note) => {
+    let st;
+    try { st = await myobApi('status'); } catch (e) { box.innerHTML = `<strong>MYOB</strong><p>${esc(e.message)}</p>`; return; }
+    if (seq !== tabSeq) return;
+    let html = '<strong>MYOB</strong>';
+    if (note) html += `<p style="margin:8px 0 0">${note}</p>`;
+    if (!st.configured) {
+      html += `<p class="muted" style="margin:8px 0 0">Waiting for the MYOB developer key. Once MYOB gives you an <b>API Key</b> and <b>Secret</b>, add them in Vercel as <code>MYOB_CLIENT_ID</code> and <code>MYOB_CLIENT_SECRET</code> and redeploy. When registering with MYOB, use this Redirect URI exactly:</p>
+        <p style="margin:6px 0 0"><code style="word-break:break-all">${esc(st.redirectUri)}</code></p>`;
+    } else if (!st.connected) {
+      html += `<p class="muted" style="margin:8px 0 0">Not connected. You’ll log in to MYOB, approve access and pick the Big Hands company file. The person approving must be an administrator of the MYOB file.</p>
+        <p style="margin:10px 0 0"><button class="btn" id="myob-connect">Connect MYOB</button></p>`;
+    } else {
+      const b = st.business;
+      html += `<p style="margin:8px 0 0">✅ Connected to <b>${esc(b.name || 'your MYOB file')}</b><br><span class="muted">by ${esc(b.by || '?')} on ${new Date(b.at).toLocaleDateString('en-AU')}</span></p>
+        <p style="margin:10px 0 0"><button class="btn" id="myob-test">Test connection</button> <button class="btn ghost" id="myob-reconnect">Reconnect</button> <button class="btn ghost" id="myob-off">Disconnect</button></p>
+        <div id="myob-out" style="margin-top:10px"></div>`;
+    }
+    box.innerHTML = html;
+    const go = async () => { try { const d = await myobApi('start', { method: 'POST' }); location.href = d.url; } catch (e) { alert(e.message); } };
+    const c = box.querySelector('#myob-connect'); if (c) c.onclick = go;
+    const rc = box.querySelector('#myob-reconnect'); if (rc) rc.onclick = go;
+    const off = box.querySelector('#myob-off');
+    if (off) off.onclick = async () => { if (!confirm('Disconnect the website from MYOB?')) return; try { await myobApi('disconnect', { method: 'POST' }); draw('Disconnected.'); } catch (e) { alert(e.message); } };
+    const t = box.querySelector('#myob-test');
+    if (t) t.onclick = async () => {
+      const out = box.querySelector('#myob-out'); out.textContent = 'Asking MYOB…';
+      try {
+        const d = await myobApi('test');
+        out.innerHTML = `<p style="margin:0">✅ MYOB answered.${d.customerCount != null ? ` ${d.customerCount} customer cards.` : ''}${d.itemCount != null ? ` ${d.itemCount} items.` : ''}</p>`
+          + (d.items && d.items.length ? `<table class="admin" style="margin-top:6px"><tr><th>Item no.</th><th>Name</th><th>On hand</th></tr>${d.items.map((i) => `<tr><td>${esc(i.number || '')}</td><td>${esc(i.name || '')}</td><td>${i.onHand == null ? '' : esc(String(i.onHand))}</td></tr>`).join('')}</table>` : '')
+          + (d.itemsError ? `<p class="muted" style="margin:6px 0 0">Items: ${esc(d.itemsError)}</p>` : '') + (d.customersError ? `<p class="muted" style="margin:6px 0 0">Customers: ${esc(d.customersError)}</p>` : '');
+      } catch (e) { out.textContent = '❌ ' + e.message; }
+    };
+  };
+  if (ret && (ret.get('code') || ret.get('error'))) {
+    if (ret.get('error')) return draw(`❌ MYOB login didn’t finish: ${esc(ret.get('error_description') || ret.get('error'))}`);
+    box.innerHTML = '<strong>MYOB</strong><p style="margin:8px 0 0">Finishing the connection…</p>';
+    try { const d = await myobApi('finish', { method: 'POST', body: JSON.stringify({ code: ret.get('code'), businessId: ret.get('businessId'), state: ret.get('state') }) }); toast('MYOB connected'); return draw(`✅ Connected${d.business ? ' to ' + esc(d.business) : ''}. Click “Test connection” to check it.`); }
+    catch (e) { return draw('❌ ' + esc(e.message)); }
+  }
+  draw();
+}
 
 /* ================= Customers ================= */
 let customersCache = null, custQuery = '', custFilter = 'all';

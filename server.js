@@ -4,6 +4,7 @@ const { catalog, unitPrice, promoPercent } = require('./lib/catalog');
 const { activePromotions, promoFor } = require('./lib/promotions');
 const mailer = require('./lib/mailer');
 const delivery = require('./lib/delivery');
+const myob = require('./lib/myob');
 
 const PORT = process.env.PORT || 3000;
 // Public URL of the site. On Vercel it's worked out from the request unless BASE_URL is set.
@@ -657,6 +658,102 @@ app.post('/api/office/order/:id/replace', async (req, res) => {
   } catch (err) {
     console.error('replace order error:', err.type, err.code, err.message);
     res.status(500).json({ error: 'Could not update the order in Stripe: ' + (err.message || 'unknown error') });
+  }
+});
+
+// ---------- MYOB connection (office Settings → Connect MYOB) ----------
+// Must match the Redirect URI registered with MYOB exactly.
+const MYOB_REDIRECT = process.env.MYOB_REDIRECT_URI || 'https://big-hands-building-supply-big-hands2.vercel.app/api/office/myob/callback';
+async function myobConnection(req) {
+  const rows = await sbAsUser(req, 'myob_connection?id=eq.1&select=*');
+  return rows && rows[0] ? rows[0] : null;
+}
+// A working access token for the connected business, refreshing (and re-saving) it when it is about to expire.
+async function myobSession(req) {
+  const row = await myobConnection(req);
+  if (!row) { const e = new Error('MYOB isn’t connected yet — use Settings → Connect MYOB.'); e.status = 409; throw e; }
+  let tok;
+  try { tok = myob.unseal(row.token_enc); } catch { const e = new Error('The saved MYOB connection can’t be read (the MYOB key changed?). Please connect MYOB again.'); e.status = 409; throw e; }
+  if (!tok.expiresAt || tok.expiresAt - Date.now() < 120000) {
+    const fresh = await myob.refresh(tok.refresh);
+    tok = { ...tok, ...fresh, refresh: fresh.refresh || tok.refresh };
+    await sbAsUser(req, 'myob_connection?id=eq.1', { method: 'PATCH', body: JSON.stringify({ token_enc: myob.seal(tok), expires_at: new Date(tok.expiresAt).toISOString(), updated_at: new Date().toISOString() }) });
+  }
+  return { token: tok.access, businessId: row.business_id, row };
+}
+
+app.get('/api/office/myob/status', async (req, res) => {
+  if (!(await officeGuard(req, res))) return;
+  try {
+    const row = await myobConnection(req);
+    res.json({ configured: myob.enabled(), redirectUri: MYOB_REDIRECT, connected: !!row,
+      business: row ? { name: row.business_name, id: row.business_id, by: row.connected_by, at: row.connected_at } : null });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+// Step 1: the office dashboard asks for the MYOB login page address, then sends the browser there.
+app.post('/api/office/myob/start', async (req, res) => {
+  const user = await officeGuard(req, res);
+  if (!user) return;
+  if (!myob.enabled()) return res.status(503).json({ error: 'The MYOB key isn’t set up yet. Add MYOB_CLIENT_ID and MYOB_CLIENT_SECRET in Vercel, then redeploy.' });
+  res.json({ url: myob.authorizeUrl(MYOB_REDIRECT, myob.makeState(user.id)) });
+});
+
+// Step 2: MYOB sends the browser back here. Hand the result to the logged-in office page to finish.
+app.get('/api/office/myob/callback', (req, res) => {
+  const q = new URLSearchParams();
+  for (const k of ['code', 'businessId', 'state', 'error', 'error_description']) if (req.query[k]) q.set(k, String(req.query[k]).slice(0, 2000));
+  res.set('Cache-Control', 'no-store').redirect(`/office#myob-return?${q}`);
+});
+
+// Step 3: swap the one-time code for tokens and save them (encrypted).
+app.post('/api/office/myob/finish', async (req, res) => {
+  const user = await officeGuard(req, res);
+  if (!user) return;
+  const b = req.body || {};
+  if (!myob.enabled()) return res.status(503).json({ error: 'The MYOB key isn’t set up yet.' });
+  if (!myob.checkState(b.state, user.id)) return res.status(400).json({ error: 'That MYOB login expired or was started by someone else. Click Connect MYOB again.' });
+  const businessId = String(b.businessId || '').trim();
+  if (!b.code) return res.status(400).json({ error: 'MYOB didn’t send a login code back. Click Connect MYOB again.' });
+  if (!/^[0-9a-f-]{20,60}$/i.test(businessId)) return res.status(400).json({ error: 'MYOB didn’t say which company file was approved. Click Connect MYOB again and pick the Big Hands file.' });
+  try {
+    const tok = await myob.exchangeCode(String(b.code), MYOB_REDIRECT);
+    let name = null;
+    try { const c = await myob.call(tok.access, businessId, 'Company'); name = c && (c.CompanyName || c.Name) || null; } catch (e) { console.error('myob company lookup:', e.message); }
+    const row = { id: 1, business_id: businessId, business_name: name, token_enc: myob.seal(tok), expires_at: new Date(tok.expiresAt).toISOString(),
+      scopes: tok.scope, connected_by: (user.email || '').slice(0, 100), connected_at: new Date().toISOString(), updated_at: new Date().toISOString() };
+    await sbAsUser(req, 'myob_connection?on_conflict=id', { method: 'POST', headers: { Prefer: 'resolution=merge-duplicates,return=minimal' }, body: JSON.stringify(row) });
+    res.json({ ok: true, business: name });
+  } catch (err) {
+    console.error('myob finish error:', err.message);
+    res.status(502).json({ error: 'MYOB didn’t accept the login: ' + err.message });
+  }
+});
+
+app.post('/api/office/myob/disconnect', async (req, res) => {
+  if (!(await officeGuard(req, res))) return;
+  try { await sbAsUser(req, 'myob_connection?id=eq.1', { method: 'DELETE', headers: { Prefer: 'return=minimal' } }); res.json({ ok: true }); }
+  catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+// Quick check that the connection works: company name, a few items with stock on hand, customer count.
+app.get('/api/office/myob/test', async (req, res) => {
+  if (!(await officeGuard(req, res))) return;
+  try {
+    const s = await myobSession(req);
+    const out = { business: s.row.business_name };
+    const parts = await Promise.allSettled([
+      myob.call(s.token, s.businessId, 'Inventory/Item?$top=5&$orderby=Number'),
+      myob.call(s.token, s.businessId, 'Contact/Customer?$top=1&$inlinecount=AllPages'),
+    ]);
+    if (parts[0].status === 'fulfilled') {
+      const items = parts[0].value; out.itemCount = items.Count; out.items = (items.Items || []).map((i) => ({ number: i.Number, name: i.Name, onHand: i.QuantityOnHand }));
+    } else out.itemsError = parts[0].reason.message;
+    if (parts[1].status === 'fulfilled') out.customerCount = parts[1].value.Count; else out.customersError = parts[1].reason.message;
+    res.json(out);
+  } catch (err) {
+    console.error('myob test error:', err.message);
+    res.status(err.status === 409 ? 409 : 502).json({ error: err.message });
   }
 });
 
