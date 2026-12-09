@@ -314,6 +314,31 @@ async function renderEnquiries({ quiet = false } = {}) {
   for (const m of msgRows || []) (msgs[m.enquiry_id] = msgs[m.enquiry_id] || []).push(m);
   // Has this customer already ordered (online, by phone or at the counter) since they enquired?
   let ordList = []; try { ordList = await getOrdersCached(); } catch {}
+  // Replies to MYOB quotes/invoices ("Re: Invoice 00045890"): find that invoice's delivery booking so staff can answer "when's it coming?" straight away.
+  const myobRef = (r) => { const m = `${r.subject || ''} ${String(r.message || '').slice(0, 300)}`.match(/\b(Invoice|Inv|Quote)\s*(?:no\.?|#)?\s*0*(\d{5,6})\b/i); return m ? { kind: /^q/i.test(m[1]) ? 'quote' : 'invoice', num: m[2] } : null; };
+  const refs = [...new Set(rows.filter((r) => ['new', 'in_progress', 'quoted'].includes(r.status)).map(myobRef).filter(Boolean).map((x) => x.num))];
+  let calRefs = [], stRefs = [];
+  if (refs.length) try {
+    const since = new Date(Date.now() - 45 * 864e5).toISOString();
+    [{ data: calRefs }, { data: stRefs }] = await Promise.all([
+      sb.from('calendar_deliveries').select('subject, invoice_refs, suburb, starts_at, ends_at, cancelled').gte('starts_at', since).or(refs.map((n) => `invoice_refs.ilike.*${n}*`).join(',')),
+      sb.from('order_status').select('order_id, myob_ref, delivery_date, delivery_window_start, delivery_window_end, status').in('myob_ref', refs)]);
+  } catch {}
+  if (seq !== tabSeq) return;
+  const sydT = (d) => new Date(d).toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit', timeZone: 'Australia/Sydney' }).replace(' ', '').toLowerCase();
+  const hm12 = (t) => { const [h, m] = String(t).split(':').map(Number); return `${h % 12 || 12}:${String(m || 0).padStart(2, '0')}${h < 12 ? 'am' : 'pm'}`; };
+  const sydD = (d) => new Date(d).toLocaleDateString('en-AU', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'Australia/Sydney' });
+  const myobLine = (r) => {
+    const x = myobRef(r); if (!x) return '';
+    const c = (calRefs || []).filter((c) => String(c.invoice_refs || '').split(/[^0-9]+/).includes(x.num)).sort((a, b) => Date.parse(b.starts_at) - Date.parse(a.starts_at))[0];
+    const o = (stRefs || []).find((o) => o.myob_ref === x.num);
+    let d = '';
+    if (c) { const past = Date.parse(c.ends_at || c.starts_at) < Date.now();
+      d = c.cancelled ? ` · delivery booking (${esc(c.suburb || c.subject)}) was <strong>cancelled</strong>` : ` · 🚚 delivery ${past ? 'was' : 'booked'} <strong>${sydD(c.starts_at)} ${sydT(c.starts_at)}${c.ends_at ? '–' + sydT(c.ends_at) : ''}</strong>${c.suburb ? ' to ' + esc(c.suburb) : ''}`; }
+    else if (o && o.delivery_date) d = ` · 🚚 website order delivery ${o.status === 'delivered' ? 'was' : 'booked'} <strong>${sydD(o.delivery_date + 'T12:00:00')}${o.delivery_window_start ? ' ' + hm12(o.delivery_window_start) + (o.delivery_window_end ? '–' + hm12(o.delivery_window_end) : '') : ''}</strong>`;
+    else if (x.kind === 'invoice') d = ' · no delivery booking found for it in the calendar';
+    return `<p class="enq-product" data-myobref="${x.num}">🧾 About MYOB ${x.kind} <strong>${x.num}</strong>${d}</p>`;
+  };
   if (seq !== tabSeq) return;
   const orderedFor = (r) => r.order_ref ? null : ordList.find((o) => !o.cancelled && o.created * 1000 >= Date.parse(r.created_at) - 86400e3 && (sameCustomer(o.customer, r) || sameCustomer(o.customer, { email: r.reply_to })));
   const orderLine = (r) => {
@@ -351,7 +376,7 @@ async function renderEnquiries({ quiet = false } = {}) {
         <div class="meta"><span>${fmtDate(r.created_at)} ${new Date(r.created_at).toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit' })}</span>
           ${r.phone ? `<span>📞 <a href="tel:${esc(r.phone)}">${esc(r.phone)}</a></span>` : ''}${r.source === 'gumtree' ? '<span>✉ via Gumtree</span>' : `<span>✉ <a href="${esc(replyLink(r))}">${esc(r.email)}</a></span>`}
           ${r.suburb ? `<span>📍 ${esc(r.suburb)}</span>` : ''}${r.service ? `<span>🏷 ${esc(r.service)}</span>` : ''}</div>
-        ${orderLine(r)}
+        ${orderLine(r)}${['new', 'in_progress', 'quoted'].includes(r.status) ? myobLine(r) : ''}
         ${(() => { const m = matchFor(r); const pi = m && priceInfo(m);
           return r.product || m ? `<p class="enq-product">🏷 ${r.product ? `${r.source === 'gumtree' ? 'Gumtree ad' : 'About'}: <strong>${esc(r.product)}</strong>` : 'Looks like:'}${m ? `${r.product ? ' · ' : ' '}on our site: <a href="/product?handle=${encodeURIComponent(m.handle)}" target="_blank" rel="noopener">${esc(m.title)}</a>${pi && !pi.onRequest ? ` (${pi.from ? 'from ' : ''}${money(pi.min)})` : ''}` : ''}</p>` : ''; })()}
         ${r.subject && r.source !== 'gumtree' ? `<p style="margin:0 0 4px"><strong>${esc(r.subject)}</strong></p>` : ''}
