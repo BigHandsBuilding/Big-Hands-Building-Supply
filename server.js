@@ -904,7 +904,48 @@ async function calendarBookings(req, fromDay, toDay) {
   const a = new Date(fromDay + 'T00:00:00Z'); a.setUTCDate(a.getUTCDate() - 1);
   const b = new Date(toDay + 'T00:00:00Z'); b.setUTCDate(b.getUTCDate() + 2);
   const rows = await sbAsUser(req, `calendar_deliveries?cancelled=eq.false&starts_at=gte.${a.toISOString()}&starts_at=lt.${b.toISOString()}&order=starts_at&select=*`);
-  return rows.filter((r) => { const d = sydDay(r.starts_at); return d >= fromDay && d <= toDay; });
+  return splitCalendar(rows.filter((r) => { const d = sydDay(r.starts_at); return d >= fromDay && d <= toDay; }));
+}
+// One calendar booking can hold several drops on one run: "Inv45548/Epping+Inv45839/West Pennant hills".
+// Each drop becomes its own stop (id cal:<event>#1, #2 …) so it's packed, signed for and paid separately,
+// and they're marked to go on the same trip. Details typed in the office (address, phone, packing list) belong
+// to the whole booking, so a drop only keeps the phone and notes.
+function splitCalendar(rows) {
+  const out = [];
+  for (const r of rows) {
+    const parts = String(r.subject || '').split('+').map((p) => p.trim()).filter(Boolean);
+    const refs = parts.map((p) => (p.match(/\d{4,}/) || [])[0]);
+    if (parts.length < 2 || refs.some((x) => !x)) { out.push(r); continue; }
+    parts.forEach((p, i) => {
+      const suburb = p.replace(/^(inv(oice)?)?\s*#?\s*\d{4,}\s*[\/:,-]?\s*/i, '').trim();
+      out.push({ ...r, event_id: `${r.event_id}#${i + 1}`, calEventId: r.event_id, part: i + 1, parts: parts.length,
+        subject: (/^inv/i.test(p) ? p : 'Inv' + p).replace(/\s+/g, ' '), invoice_refs: refs[i], suburb, address: null, location: null,
+        customer_name: null, items: [], tripGroup: r.event_id });
+    });
+  }
+  return out;
+}
+// Deliveries the driver can load together and do in one trip: drops from the same calendar booking, or the same day
+// with time windows that overlap (or no time yet) and either within 3 km of each other or "on the way" (the hop
+// between them is shorter than ¾ of the shorter run from the yard). Marks each with together = { key, ids }.
+function loadTogether(stops) {
+  const origin = delivery.rules.origin, live = stops.filter((s) => !s.delivered && !s.cancelled && !s.dupOf);
+  const up = new Map(live.map((s) => [s, s]));
+  const find = (s) => (up.get(s) === s ? s : find(up.get(s)));
+  for (let i = 0; i < live.length; i++) for (let j = i + 1; j < live.length; j++) {
+    const a = live[i], b = live[j];
+    let ok = !!a.tripGroup && a.tripGroup === b.tripGroup;
+    if (!ok && a.pos && b.pos) {
+      const overlap = !a.win || !b.win || (a.win.start < b.win.end && b.win.start < a.win.end);
+      const d = kmBetween(a.pos, b.pos);
+      ok = overlap && (d <= 3 || d <= 0.75 * Math.min(kmBetween(origin, a.pos), kmBetween(origin, b.pos)));
+    }
+    if (ok) up.set(find(b), find(a));
+  }
+  const groups = new Map();
+  for (const s of live) { const k = find(s); groups.set(k, [...(groups.get(k) || []), s]); }
+  for (const g of groups.values()) if (g.length > 1) { const key = g[0].id, ids = g.map((x) => x.id); for (const s of g) s.together = { key, ids }; }
+  return stops;
 }
 const invRefs = (r) => String(r.invoice_refs || '').split(/[,&\s]+/).filter(Boolean);
 function calendarStop(r, s = {}) {
@@ -987,6 +1028,20 @@ app.get('/api/driver/pack', async (req, res) => {
   }
 });
 
+const sydMinOf = (iso) => toMin(new Date(iso).toLocaleTimeString('en-GB', { timeZone: 'Australia/Sydney', hour12: false }));
+const calWin = (r) => { const a = sydMinOf(r.starts_at); return { start: a, end: r.ends_at ? sydMinOf(r.ends_at) : a + 120 }; };
+// Puts deliveries that go on one trip next to each other on the run sheet (where the first of them falls).
+function keepTogether(seq) {
+  const out = [], done = new Set();
+  for (const s of seq) {
+    if (done.has(s)) continue;
+    const g = s.together ? seq.filter((x) => x.together && x.together.key === s.together.key) : [s];
+    for (const x of g) { out.push(x); done.add(x); }
+  }
+  let at = delivery.rules.origin;
+  for (const x of out) if (x.pos) { x.legKm = Math.round(kmBetween(at, x.pos) * delivery.rules.roadFactor); at = x.pos; }
+  return out;
+}
 app.get('/api/driver/run', async (req, res) => {
   const user = await currentUser(req);
   if (!user) return res.status(401).json({ error: 'Please log in again.' });
@@ -1016,7 +1071,8 @@ app.get('/api/driver/run', async (req, res) => {
         items: (o.items || []).map((i) => ({ quantity: i.quantity, description: i.description, sku: i.sku || '' })),
         notes: o.notes || '',
         _myob: s.myob_ref || '',
-        ...(s.delivery_window_start && s.delivery_window_end ? { startsAt: sydIso(date, toMin(s.delivery_window_start)), window: windowText(toMin(s.delivery_window_start), toMin(s.delivery_window_end)) } : {}),
+        ...(s.delivery_window_start && s.delivery_window_end ? { startsAt: sydIso(date, toMin(s.delivery_window_start)), window: windowText(toMin(s.delivery_window_start), toMin(s.delivery_window_end)),
+          win: { start: toMin(s.delivery_window_start), end: toMin(s.delivery_window_end) } } : {}),
         delivered: s.status === 'delivered', deliveredAt: s.delivered_at || null, driverNote: s.driver_note || '', photo: !!s.pod_path,
         tripStartedAt: s.trip_started_at || null, tripReturnedAt: s.trip_returned_at || null, tripPrevStartedAt: s.trip_prev_started_at || null, signoff: s.signoff || null, signedAt: s.signed_at || null,
         packedItems: s.packed_items || [], packed: !!s.packed_at || ['packed', 'delivered'].includes(s.status), packedBy: s.packed_by || '', packingNote: s.packing_note || '',
@@ -1030,9 +1086,10 @@ app.get('/api/driver/run', async (req, res) => {
       // Same order entered from the website into MYOB and also booked in the calendar: show it once (the website order, with the booked time).
       const twin = stops.find((x) => x.origin !== 'calendar' && refDigits(x._myob).some((n) => invRefs(r).includes(n)));
       if (twin) { if (!twin.startsAt) { const c = calendarStop(r, s); twin.startsAt = r.starts_at; twin.window = c.window; } if (!twin.address && (r.address || r.location)) twin.address = r.address || r.location; continue; }
-      stops.push({ ...calendarStop(r, s), pos: placeFor(r.address || r.location, r.suburb) });
+      stops.push({ ...calendarStop(r, s), pos: placeFor(r.address || r.location, r.suburb), tripGroup: r.tripGroup, win: calWin(r) });
     }
-    res.json({ date, stops: planRun(stops).map(({ pos, startsAt, _myob, ...rest }) => rest), unscheduled, warehouse: delivery.rules.origin.label });
+    loadTogether(stops);
+    res.json({ date, stops: keepTogether(planRun(stops)).map(({ pos, startsAt, _myob, win, tripGroup, ...rest }) => rest), unscheduled, warehouse: delivery.rules.origin.label });
   } catch (err) {
     console.error('driver run error:', err.message);
     res.status(500).json({ error: 'Could not load today’s deliveries: ' + err.message });
@@ -1072,31 +1129,50 @@ function tripEstimate(km) {
   return { driveMin, tripMin: 2 * driveMin + PLAN.unloadMin + PLAN.loadMin };
 }
 // Fits deliveries without a time into the gaps between booked ones. Booked trips leave so they arrive at the window start.
+// Deliveries marked "load together" are planned as ONE trip: yard → each drop → yard, unloading at each.
 function planDay(day, stops) {
   const hours = dayHours(day) || { open: 7 * 60, close: 16 * 60 + 30 };
-  const busy = [];
+  const busy = [], origin = delivery.rules.origin;
+  const byKey = new Map();
+  for (const s of stops.filter((x) => !x.delivered)) { const k = s.together ? s.together.key : s.id; byKey.set(k, [...(byKey.get(k) || []), s]); }
+  const units = [...byKey.values()].map((members) => {
+    if (members.length === 1) { const s = members[0]; return { members, window: s.window, tripMin: s.tripMin, driveMin: s.driveMin }; }
+    const timed = members.filter((m) => m.window).sort((x, y) => x.window.start - y.window.start);
+    const ordered = [...timed, ...members.filter((m) => !m.window)];
+    let tripMin;
+    if (ordered.every((m) => m.pos)) {
+      let km = 0, at = origin; for (const m of ordered) { km += kmBetween(at, m.pos); at = m.pos; } km += kmBetween(at, origin);
+      tripMin = Math.round(km * delivery.rules.roadFactor / PLAN.kmh * 60) + members.length * (PLAN.unloadMin + PLAN.loadMin);
+    } else tripMin = Math.max(...members.map((m) => m.tripMin)) + (members.length - 1) * (PLAN.unloadMin + PLAN.loadMin + 20);
+    for (const m of members) m.groupTripMin = tripMin;
+    return { members, window: timed[0] ? timed[0].window : null, tripMin, driveMin: ordered[0].driveMin };
+  });
+  const name = (s) => (s.kind === 'order' ? '#' + s.reference : s.reference);
   // Booked trips: leave so as to arrive at the start of the window. Two booked trips that overlap can't both be done
-  // (the driver comes back to Auburn between deliveries), so they're flagged.
-  const fixed = stops.filter((s) => s.window && !s.delivered).map((s) => { const depart = Math.max(hours.open, s.window.start - (s.driveMin ?? 30)); return { s, a: depart, b: depart + s.tripMin }; }).sort((x, y) => x.a - y.a);
+  // (the driver comes back to Auburn between trips), so they're flagged.
+  const fixed = units.filter((u) => u.window).map((u) => { const depart = Math.max(hours.open, u.window.start - (u.driveMin ?? 30)); return { u, a: depart, b: depart + u.tripMin }; }).sort((x, y) => x.a - y.a);
   for (let i = 0; i < fixed.length; i++) {
+    const { u, a } = fixed[i];
     busy.push([fixed[i].a, fixed[i].b]);
-    if (fixed[i].b > hours.close + 15) fixed[i].s.late = true;
+    if (fixed[i].b > hours.close + 15) for (const m of u.members) m.late = true;
+    // Ride-along drops without their own time go with the trip's window.
+    for (const m of u.members) if (!m.window) m.suggestion = { fits: true, together: true, depart: fmtClock(a), start: hhmm(u.window.start), end: hhmm(u.window.end), text: u.window.text };
     for (let j = i + 1; j < fixed.length; j++) if (fixed[j].a < fixed[i].b - 10) {
-      fixed[j].s.clash = `The driver is probably still out on ${fixed[i].s.kind === 'order' ? '#' + fixed[i].s.reference : fixed[i].s.reference} (back about ${fmtClock(Math.round(fixed[i].b / 5) * 5)})`;
+      for (const m of fixed[j].u.members) if (m.window) m.clash = `The driver is probably still out on ${name(u.members[0])}${u.members.length > 1 ? ` (+${u.members.length - 1} on the same trip)` : ''} (back about ${fmtClock(Math.round(fixed[i].b / 5) * 5)})`;
     }
   }
-  const free = stops.filter((s) => !s.window && !s.delivered).sort((a, b) => (a.km ?? 99) - (b.km ?? 99));
-  for (const s of free) {
-    busy.sort((a, b) => a[0] - b[0]);
+  const free = units.filter((u) => !u.window).sort((x, y) => (x.members[0].km ?? 99) - (y.members[0].km ?? 99));
+  for (const u of free) {
+    busy.sort((x, y) => x[0] - y[0]);
     let t = hours.open, placed = null;
     for (const [a, b] of [...busy, [hours.close, hours.close]]) {
-      if (a - t >= s.tripMin && t + s.tripMin <= hours.close) { placed = t; break; }
+      if (a - t >= u.tripMin && t + u.tripMin <= hours.close) { placed = t; break; }
       t = Math.max(t, b);
     }
-    if (placed == null) { s.suggestion = { fits: false }; continue; }
-    busy.push([placed, placed + s.tripMin]);
-    const arrive = placed + (s.driveMin ?? 30), start = Math.floor(arrive / 30) * 30;
-    s.suggestion = { fits: true, depart: fmtClock(placed), start: hhmm(start), end: hhmm(start + 120), text: windowText(start, start + 120) };
+    if (placed == null) { for (const m of u.members) m.suggestion = { fits: false }; continue; }
+    busy.push([placed, placed + u.tripMin]);
+    const arrive = placed + (u.driveMin ?? 30), start = Math.floor(arrive / 30) * 30;
+    for (const m of u.members) m.suggestion = { fits: true, together: u.members.length > 1, depart: fmtClock(placed), start: hhmm(start), end: hhmm(start + 120), text: windowText(start, start + 120) };
   }
   const usedMin = busy.reduce((n, [a, b]) => n + (b - a), 0);
   return { open: fmtClock(hours.open), close: fmtClock(hours.close), closed: !dayHours(day), usedMin, availMin: hours.close - hours.open };
@@ -1133,9 +1209,9 @@ async function buildSchedule(req) {
       const pc = postcodeFor(o.address), km = pc ? delivery.roadKm(pc) : null, est = tripEstimate(km);
       const ws = toMin(s.delivery_window_start), we = toMin(s.delivery_window_end);
       const stop = { kind: 'order', id: o.id, reference: o.reference, name: o.customer.name || '', phone: o.customer.phone || '', email: o.customer.email || '',
-        address: o.address || '', suburb: pc && POSTCODES[pc] ? (POSTCODES[pc].suburbs || [])[0] || '' : '', km, ...est,
+        address: o.address || '', suburb: pc && POSTCODES[pc] ? (POSTCODES[pc].suburbs || [])[0] || '' : '', km, ...est, pos: placeFor(o.address),
         items: (o.items || []).length, paid: !!o.paid, created: o.created, date: s.delivery_date || null, myobRef: s.myob_ref || '',
-        window: ws != null && we != null ? { start: ws, end: we, text: windowText(ws, we) } : null, ...statusSummary(s) };
+        window: ws != null && we != null ? { start: ws, end: we, text: windowText(ws, we) } : null, win: ws != null && we != null ? { start: ws, end: we } : null, ...statusSummary(s) };
       if (!s.delivery_date) { if (s.status !== 'delivered') needsDate.push(stop); continue; }
       if (byDay[s.delivery_date]) byDay[s.delivery_date].push(stop);
     }
@@ -1144,7 +1220,8 @@ async function buildSchedule(req) {
       const pc = postcodeFor(r.address || r.location, r.suburb), km = pc ? delivery.roadKm(pc) : null, est = tripEstimate(km);
       const ws = toMin(new Date(r.starts_at).toLocaleTimeString('en-GB', { timeZone: 'Australia/Sydney', hour12: false }));
       const we = r.ends_at ? toMin(new Date(r.ends_at).toLocaleTimeString('en-GB', { timeZone: 'Australia/Sydney', hour12: false })) : ws + 120;
-      byDay[day] && byDay[day].push({ kind: 'calendar', id: 'cal:' + r.event_id, eventId: r.event_id, reference: invRefs(r).length ? 'Inv ' + invRefs(r).join(', ') : r.subject,
+      byDay[day] && byDay[day].push({ kind: 'calendar', id: 'cal:' + r.event_id, eventId: r.calEventId || r.event_id, part: r.part || null, parts: r.parts || null, tripGroup: r.tripGroup || null,
+        reference: invRefs(r).length ? 'Inv ' + invRefs(r).join(', ') : r.subject, pos: placeFor(r.address || r.location, r.suburb), win: { start: ws, end: we },
         subject: r.subject, name: r.customer_name || '', phone: r.phone || '', address: r.address || r.location || '', suburb: r.suburb || '', km, ...est,
         cancelled: r.cancelled, example: r.is_example, cal: r, date: day, window: { start: ws, end: we, text: windowText(ws, we) }, ...statusSummary(s) });
     }
@@ -1158,9 +1235,11 @@ async function buildSchedule(req) {
     }
     const out = days.map((d) => {
       const stops = byDay[d].filter((x) => !x.cancelled && !x.dupOf);
+      loadTogether(stops);
+      for (const x of stops) if (x.together) x.together.names = x.together.ids.filter((i) => i !== x.id).map((i) => { const y = stops.find((z) => z.id === i); return y.kind === 'order' ? '#' + y.reference : y.subject || y.reference; });
       const plan = planDay(d, stops);
       const all = [...byDay[d]].sort((a, b) => (a.window ? a.window.start : a.suggestion && a.suggestion.fits ? toMin(a.suggestion.start) : 9999) - (b.window ? b.window.start : b.suggestion && b.suggestion.fits ? toMin(b.suggestion.start) : 9999));
-      return { date: d, ...plan, stops: all };
+      return { date: d, ...plan, stops: all.map(({ pos, win, ...x }) => x) };
     });
     // ---- Things that need someone's attention (shown at the top of the Deliveries tab, and as a count on the tab) ----
     const attention = [], add = (level, text, extra = {}) => attention.push({ level, text, ...extra });
@@ -1183,6 +1262,8 @@ async function buildSchedule(req) {
         if (!x.address || (x.kind === 'calendar' && !x.cal.address && !x.cal.location)) add('warn', `${label(x)} (${when}) has no street address — the driver only has the suburb.`, where);
         if (!x.phone) add('warn', `${label(x)} (${when}) has no phone number for the driver.`, where);
         if (x.kind === 'order' && !x.paid) add('warn', `${label(x)} goes out ${when} but isn’t paid yet — send the payment link and confirm payment before it’s loaded.`, where);
+        if (x.together && x.together.key === x.id && !x.together.ids.every((i) => (day.stops.find((y) => y.id === i) || {}).tripGroup === x.tripGroup && x.tripGroup))
+          add('info', `${label(x)} and ${x.together.names.join(', ')} (${when}) can be loaded together and done in one trip — the driver’s app suggests it.`, where);
         if (x.clash) add('warn', `${label(x)} (${when}): time clash — ${x.clash}.`, where);
         if (x.kind === 'order' && !x.window) add('info', `${label(x)} (${when}) has no delivery time yet.`, where);
         if (x.kind === 'order' && x.window && x.email && !x.noticeSentAt) add('info', `${label(x)} (${when}) hasn’t been emailed their delivery time.`, where);
@@ -1194,10 +1275,10 @@ async function buildSchedule(req) {
     const since = new Date(Date.now() - 14 * 864e5).toISOString();
     const recent = await sbAsUser(req, `order_status?updated_at=gte.${since}&select=order_id,status,trip_started_at,trip_returned_at,driver_note,signoff,signed_at,delivery_date,issue_resolved_at,myob_entered_at,delivered_at`);
     const calNames = {};
-    const calIds = recent.filter((r) => r.order_id.startsWith('cal:')).map((r) => r.order_id.slice(4));
+    const calIds = [...new Set(recent.filter((r) => r.order_id.startsWith('cal:')).map((r) => r.order_id.slice(4).split('#')[0]))];
     if (calIds.length) for (const c of await sbAsUser(req, `calendar_deliveries?event_id=in.${encodeURIComponent(`(${calIds.map((i) => `"${i}"`).join(',')})`)}&select=event_id,subject,customer_name`)) calNames['cal:' + c.event_id] = c.subject + (c.customer_name ? ` (${c.customer_name})` : '');
     const orderById = Object.fromEntries(orders.map((o) => [o.id, o]));
-    const nameOf = (id) => calNames[id] || (orderById[id] ? `#${orderById[id].reference} ${orderById[id].customer.name || ''}`.trim() : id.slice(-8));
+    const nameOf = (id) => calNames[id] || (id.includes('#') && calNames[id.split('#')[0]] ? `${calNames[id.split('#')[0]]} (drop ${id.split('#')[1]})` : null) || (orderById[id] ? `#${orderById[id].reference} ${orderById[id].customer.name || ''}`.trim() : id.slice(-8));
     const after = (t, r) => t && (!r.issue_resolved_at || Date.parse(r.issue_resolved_at) < Date.parse(t));
     const todayStart = Date.parse(sydIso(today, 0));
     for (const r of recent) {

@@ -48,6 +48,7 @@
   body.view-only [data-sign], body.view-only #packed, body.view-only #unpack, body.view-only #note, body.view-only .install{display:none!important}
   .vo-status{display:none} body.view-only .vo-status{display:block;margin:8px 0;font-weight:600}
   .vo-banner{display:none} body.view-only .vo-banner{display:block;background:#eef6fb;border:1px solid #b9dcee;border-radius:6px;padding:8px 10px;margin:0 0 12px;font-size:14px}
+  .together{background:#f3eefc;border:1px solid #c6b5ee;border-radius:6px;padding:6px 10px;margin:6px 0;font-size:14px;color:#3d2a73}
   .onway{background:#e8f4fb;border:2px solid #127fb5;border-radius:6px;padding:10px;font-weight:700;font-size:16px;color:#0b5c84}
   .install{background:#eef6fb;border:1px solid #b9dcee;border-radius:6px;padding:10px 12px;margin:0 0 12px;font-size:14px}
   @media print{ header.site,footer.site,.run-top,.acts,.done-bar,.no-print{display:none!important} .stop{break-inside:avoid;opacity:1!important} }
@@ -133,7 +134,7 @@ function shiftHtml() {
   const on = shift && !shift.ended_at, today = shift && new Intl.DateTimeFormat('en-CA', { timeZone: 'Australia/Sydney' }).format(new Date(shift.started_at)) === syd();
   if (on) {
     // Nudge to clock off once every stop today is finished, or after closing time — so pay isn't left running overnight.
-    const stops = (data && data.stops) || [], allBack = stops.length && stops.every((x) => x.delivered || x.tripReturnedAt);
+    const stops = (data && data.stops) || [], allBack = stops.length && stops.every((x) => x.tripReturnedAt || (x.delivered && !x.tripStartedAt));
     const sydMin = (() => { const [h, m] = new Date().toLocaleTimeString('en-GB', { timeZone: 'Australia/Sydney', hour12: false }).split(':').map(Number); return h * 60 + m; })();
     const dow = new Date(syd() + 'T12:00:00Z').getUTCDay(), closeMin = dow === 6 ? 13 * 60 + 30 : 16 * 60 + 30;
     const nudge = allBack || sydMin >= closeMin;
@@ -180,7 +181,9 @@ function applyTrip(o, q) {
   const t = new Date(q.at).toISOString();
   if (q.action === 'start') { o.tripStartedAt = t; o.tripReturnedAt = null; o.tripPrevStartedAt = null; o.delivered = false; }
   else if (q.action === 'resume') { o.tripStartedAt = o.tripPrevStartedAt || t; o.tripReturnedAt = null; o.tripPrevStartedAt = null; }
-  else if (q.action === 'back') { o.tripStartedAt = o.tripStartedAt || t; o.tripReturnedAt = t; o.delivered = true; o.deliveredAt = t; }
+  else if (q.action === 'back') { o.tripStartedAt = o.tripStartedAt || t; o.tripReturnedAt = t; if (!(o.delivered && o.deliveredAt)) o.deliveredAt = t; o.delivered = true; }
+  else if (q.action === 'drop') { o.tripStartedAt = o.tripStartedAt || t; o.delivered = true; o.deliveredAt = t; }
+  else if (q.action === 'undo_drop') { o.delivered = false; o.deliveredAt = null; }
   else if (q.action === 'undo_back') { o.tripReturnedAt = null; o.delivered = false; o.deliveredAt = null; }
   else if (q.action === 'undo_start') { o.tripPrevStartedAt = o.tripStartedAt || o.tripPrevStartedAt; o.tripStartedAt = null; o.tripReturnedAt = null; }
 }
@@ -333,7 +336,7 @@ function drawRun() {
   const { stops, warehouse, unscheduled } = data, left = stops.filter((s) => !s.delivered);
   document.getElementById('sub').textContent = `${new Date(date + 'T00:00').toLocaleDateString('en-AU', { weekday: 'long', day: 'numeric', month: 'long' })} · ${stops.length} deliver${stops.length === 1 ? 'y' : 'ies'}${stops.length ? ` · ${left.length} to go` : ''}`;
   const links = routeLinks(stops, warehouse);
-  root.innerHTML = `${banners()}${tabsHtml()}${shiftHtml()}<div class="run-top">
+  root.innerHTML = `${banners()}${tabsHtml()}${shiftHtml()}${tripBarHtml()}<div class="run-top">
       <button class="btn ghost" data-day="-1">‹ Prev</button><input type="date" id="day" value="${date}"><button class="btn ghost" data-day="1">Next ›</button>
       <button class="btn ghost" id="today">Today</button><button class="btn ghost" onclick="window.print()">🖨 Print run sheet</button></div>
     ${links.length ? `<p class="no-print">${links.map((l, i) => `<a class="btn" href="${esc(l)}" target="_blank" rel="noopener">🗺 Open ${links.length > 1 ? 'leg ' + (i + 1) + ' of the ' : ''}route in Google Maps</a>`).join(' ')}</p>` : ''}
@@ -346,13 +349,36 @@ function drawRun() {
   root.querySelector('#today').onclick = () => go(syd());
   root.querySelectorAll('[data-photo]').forEach((b) => b.onclick = (e) => { e.preventDefault(); takePhoto(b.dataset.photo, false); });
   bindShift();
+  const clockOnFirst = async () => { if (date === syd() && !(shift && !shift.ended_at) && confirm('You’re not clocked on. Clock on now as well?')) await update({ kind: 'shift', action: 'start' }, null, false); };
   root.querySelectorAll('[data-start]').forEach((b) => b.onclick = async () => {
-    if (date === syd() && !(shift && !shift.ended_at) && confirm('You’re not clocked on. Clock on now as well?')) await update({ kind: 'shift', action: 'start' }, null, false);
-    const other = data.stops.find((x) => x.tripStartedAt && !x.delivered && x.id !== b.dataset.start);
-    if (other && !confirm(`${other.name} is still marked “on the way”. Start this delivery as well?`)) return;
-    update({ kind: 'trip', action: 'start', id: b.dataset.start }, 'Delivery started — drive safe');
+    await clockOnFirst();
+    const trip = openTrip(), s = data.stops.find((x) => x.id === b.dataset.start);
+    if (trip.length) {
+      // Already out: this drop joins the same trip (same start time), so trip time isn't counted twice.
+      if (!confirm(`You’re already out on a trip (left ${hm(trip[0].tripStartedAt)}).\n\nAdd ${s.name || 'this delivery'} to that trip?`)) return;
+      return update({ kind: 'trip', action: 'start', id: s.id, at: Date.parse(trip[0].tripStartedAt) }, 'Added to your trip');
+    }
+    update({ kind: 'trip', action: 'start', id: s.id }, 'Delivery started — drive safe');
+  });
+  root.querySelectorAll('[data-start-group]').forEach((b) => b.onclick = async () => {
+    await clockOnFirst();
+    const g = groupOf(b.dataset.startGroup).filter((x) => !x.delivered && !(x.tripStartedAt && !x.tripReturnedAt));
+    const at = Date.now();
+    await sendAll(g.map((x) => ({ kind: 'trip', action: 'start', id: x.id, at })), `Trip started with ${g.length} deliveries — drive safe`);
   });
   root.querySelectorAll('[data-back]').forEach((b) => b.onclick = () => update({ kind: 'trip', action: 'back', id: b.dataset.back }, 'Welcome back — marked delivered'));
+  root.querySelectorAll('[data-drop]').forEach((b) => b.onclick = () => update({ kind: 'trip', action: 'drop', id: b.dataset.drop }, 'Marked delivered — on to the next one'));
+  root.querySelectorAll('[data-undo-drop]').forEach((b) => b.onclick = () => {
+    if (!confirm('Not delivered after all? This puts it back to “on the way”.')) return;
+    update({ kind: 'trip', action: 'undo_drop', id: b.dataset.undoDrop }, 'Back to “on the way”');
+  });
+  const tb = root.querySelector('#trip-back');
+  if (tb) tb.onclick = async () => {
+    const trip = openTrip(), left = trip.filter((x) => !x.delivered);
+    if (left.length && !confirm(`${left.map((x) => x.name || x.reference).join(', ')} ${left.length === 1 ? 'isn’t' : 'aren’t'} marked delivered yet.\n\nMark ${left.length === 1 ? 'it' : 'them'} delivered too? (Cancel, then tap “Couldn’t deliver” on any that didn’t go.)`)) return;
+    const at = Date.now();
+    await sendAll(trip.map((x) => ({ kind: 'trip', action: 'back', id: x.id, at })), `Welcome back — ${trip.length} deliveries done`);
+  };
   // Undo only steps back one stage and always asks first, so a stray tap can't lose a trip time.
   const stopOf = (id) => data.stops.find((x) => x.id === id);
   root.querySelectorAll('[data-undo-back]').forEach((b) => b.onclick = () => {
@@ -372,6 +398,36 @@ function drawRun() {
     update({ kind: 'deliver', id: b.dataset.fail, delivered: false, note: note || 'Could not deliver' }, 'Saved — the office can see your note');
   });
 }
+/* ---------- Several deliveries on one trip ("load together") ---------- */
+// The trip the driver is on now: every stop started and not yet back.
+const openTrip = () => ((data && data.stops) || []).filter((x) => x.tripStartedAt && !x.tripReturnedAt);
+const groupOf = (key) => data.stops.filter((x) => x.together && x.together.key === key);
+async function sendAll(items, okMsg) {
+  for (const it of items) await update(it, null, false);
+  if (okMsg) toast(okMsg);
+  load(true);
+}
+function tripBarHtml() {
+  if (date !== syd()) return '';
+  const trip = openTrip();
+  if (trip.length < 2) return '';
+  const done = trip.filter((x) => x.delivered).length;
+  return `<div class="shiftbar on" style="background:#e8f3fb;border-color:#8cc3e6">🚚 <strong>On a trip with ${trip.length} deliveries</strong> since ${hm(trip[0].tripStartedAt)} (${dur(trip[0].tripStartedAt, Date.now())}) — ${done} of ${trip.length} dropped off
+    <span style="flex-basis:100%;font-size:13px">Tap <strong>Delivered here</strong> at each stop, then <strong>Back at the yard</strong> once you’re back.</span>
+    <button class="btn" id="trip-back">🏁 Back at the yard</button></div>`;
+}
+// "Start trip — all 3 together" on a stop that can share a trip, when none of them has left yet.
+function startGroupBtn(s) {
+  if (!s.together || openTrip().length || s.tripPrevStartedAt || s.tripReturnedAt) return '';
+  const g = groupOf(s.together.key).filter((x) => !x.delivered && !x.tripReturnedAt);
+  return g.length > 1 ? `<button class="btn" data-start-group="${esc(s.together.key)}">🚚 Start trip — all ${g.length} together</button>` : '';
+}
+function togetherHtml(s) {
+  if (!s.together || s.delivered) return '';
+  const others = s.together.ids.filter((i) => i !== s.id).map((i) => data.stops.find((x) => x.id === i)).filter(Boolean);
+  if (!others.length) return '';
+  return `<div class="together">🔗 <strong>Load together</strong> with ${others.map((o) => esc(o.name || o.suburb || o.reference)).join(', ')} — one trip saves a run back to the yard.</div>`;
+}
 function itemsHtml(o) {
   const t = new Set(o.packedItems);
   return `<ul class="items">${o.items.map((it, n) => { const [d, note] = splitNote(it.description);
@@ -381,6 +437,7 @@ function stopHtml(s, i) {
   return `<div class="stop ${s.delivered ? 'done' : ''}">
     <h2><span class="num">${i + 1}</span><span>${esc(s.name || 'Customer')}</span><span class="muted" style="font-size:13px">${s.booked ? '' : '#'}${esc(s.reference)}</span></h2>
     <div>${s.window ? `<span class="slot">🕒 ${esc(s.window)}</span> ` : ''}${s.example ? '<span class="tag ex">Example — practice only</span> ' : s.booked ? '<span class="tag">From the calendar</span> ' : '<span class="tag">Website order</span> '}</div>
+    ${togetherHtml(s)}
     <div class="addr">📍 ${esc(s.address || 'Address not given — call the customer')}${s.addressIsSuburb ? ' <span class="error" style="font-size:13px">(suburb only — call for the street address)</span>' : ''}${s.legKm ? ` <span class="muted" style="font-size:13px">· about ${s.legKm} km from the last stop</span>` : ''}</div>
     <div class="acts">${s.address ? `<a class="btn" href="${esc(mapsTo(s.address))}" target="_blank" rel="noopener">🧭 Navigate</a>` : '<span></span>'}${s.phone ? `<a class="btn ghost" href="tel:${esc(s.phone.replace(/\s/g, ''))}">📞 Call ${esc(s.phone)}</a>` : '<span class="muted">No phone</span>'}</div>
     ${s.notes ? `<div class="notes"><strong>Notes:</strong> ${esc(s.notes)}</div>` : ''}
@@ -388,13 +445,18 @@ function stopHtml(s, i) {
     ${itemsHtml(s)}
     ${s.driverNote && !s.delivered ? `<p class="error" style="margin:6px 0">⚠ ${esc(s.driverNote)}</p>` : ''}
     ${signoffHtml(s)}
-    <div class="vo-status">${s.delivered ? `✅ Delivered${s.tripStartedAt && s.tripReturnedAt ? ` — trip ${dur(s.tripStartedAt, s.tripReturnedAt)} (${hm(s.tripStartedAt)}–${hm(s.tripReturnedAt)})` : s.deliveredAt ? ' ' + hm(s.deliveredAt) : ''}`
+    <div class="vo-status">${s.delivered && s.tripStartedAt && !s.tripReturnedAt ? `✅ Delivered at ${hm(s.deliveredAt || Date.now())} — driver still out on the trip` : s.delivered ? `✅ Delivered${s.tripStartedAt && s.tripReturnedAt ? ` — trip ${dur(s.tripStartedAt, s.tripReturnedAt)} (${hm(s.tripStartedAt)}–${hm(s.tripReturnedAt)})` : s.deliveredAt ? ' ' + hm(s.deliveredAt) : ''}`
       : s.tripStartedAt && !s.tripReturnedAt ? `<span style="color:#0b5c84">🚚 Out for delivery since ${hm(s.tripStartedAt)} (${dur(s.tripStartedAt, Date.now())})</span>`
       : s.tripReturnedAt ? `<span class="error">↩ Back without delivering at ${hm(s.tripReturnedAt)}</span>` : '<span class="muted">⏳ Not started yet</span>'}</div>
-    <div class="done-bar">${s.delivered
+    <div class="done-bar">${s.delivered && s.tripStartedAt && !s.tripReturnedAt
+      ? `<span class="paid" style="flex:2">✅ Delivered here at ${hm(s.deliveredAt || Date.now())} — trip still going${s.pending ? ' · will send when back online' : ''}${s.photo ? ' · 📷 photo saved' : ''}</span><button class="btn ghost" data-undo-drop="${esc(s.id)}">Undo</button>`
+      : s.delivered
       ? `<span class="paid" style="flex:2">✅ Delivered${s.tripStartedAt && s.tripReturnedAt ? ` — trip took ${dur(s.tripStartedAt, s.tripReturnedAt)} (${hm(s.tripStartedAt)}–${hm(s.tripReturnedAt)})` : s.deliveredAt ? ' ' + hm(s.deliveredAt) : ''}${s.pending ? ' · will send when back online' : ''}${s.photo ? ' · 📷 photo saved' : ''}</span><button class="btn ghost" data-undo-back="${esc(s.id)}">Undo</button>`
+      : s.tripStartedAt && !s.tripReturnedAt && openTrip().length > 1
+      ? `<div class="onway" style="flex-basis:100%">🚚 On this trip since ${hm(s.tripStartedAt)}</div><button class="btn" data-drop="${esc(s.id)}">✅ Delivered here</button><button class="btn ghost" data-fail="${esc(s.id)}">Couldn’t deliver</button>`
       : s.tripStartedAt && !s.tripReturnedAt
       ? `<div class="onway" style="flex-basis:100%">🚚 On the way since ${hm(s.tripStartedAt)} (${dur(s.tripStartedAt, Date.now())})</div><button class="btn" data-back="${esc(s.id)}">🏁 Back from delivery</button><button class="btn ghost" data-fail="${esc(s.id)}">Couldn’t deliver</button>`
+      : startGroupBtn(s) ? `${startGroupBtn(s)}<button class="btn ghost" data-start="${esc(s.id)}">Just this one</button><button class="btn ghost" data-fail="${esc(s.id)}">Couldn’t deliver</button>`
       : `${s.tripPrevStartedAt && !s.tripReturnedAt ? `<button class="btn" data-resume="${esc(s.id)}">↩ Resume trip started ${hm(s.tripPrevStartedAt)}</button>` : ''}<button class="btn${s.tripPrevStartedAt && !s.tripReturnedAt ? ' ghost' : ''}" data-start="${esc(s.id)}">🚚 ${s.tripPrevStartedAt || s.tripReturnedAt ? 'Start a new trip' : 'Start delivery'}</button><button class="btn ghost" data-fail="${esc(s.id)}">Couldn’t deliver</button>`}</div>
     ${s.delivered && !s.photo ? `<p class="no-print" style="margin:6px 0 0;font-size:13px"><a href="#" data-photo="${esc(s.id)}">📷 Add a photo (optional)</a></p>` : ''}
     ${s.tripStartedAt && !s.tripReturnedAt && !s.delivered ? `<p class="no-print" style="margin:6px 0 0;font-size:13px"><a href="#" data-undo-start="${esc(s.id)}">Started by mistake? Undo start</a></p>` : ''}

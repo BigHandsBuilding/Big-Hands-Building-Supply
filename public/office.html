@@ -692,7 +692,7 @@ async function showDocket(orderId) {
   const { data: blob } = await sb.storage.from('deliveries').download(x.signature_path);
   const sigData = blob ? await new Promise((ok) => { const fr = new FileReader(); fr.onload = () => ok(fr.result); fr.onerror = () => ok(null); fr.readAsDataURL(blob); }) : null;
   let title = orderId;
-  if (orderId.startsWith('cal:')) { const { data: c } = await sb.from('calendar_deliveries').select('subject, customer_name, address, suburb').eq('event_id', orderId.slice(4)).maybeSingle(); if (c) title = `${c.subject}${c.customer_name ? ' — ' + c.customer_name : ''}${c.address ? ' — ' + c.address : ''}`; }
+  if (orderId.startsWith('cal:')) { const { data: c } = await sb.from('calendar_deliveries').select('subject, customer_name, address, suburb').eq('event_id', orderId.slice(4).split('#')[0]).maybeSingle(); if (c) title = `${c.subject}${c.customer_name ? ' — ' + c.customer_name : ''}${c.address ? ' — ' + c.address : ''}`; }
   else { const o = orders.find((y) => y.id === orderId); if (o) title = `Order #${o.reference} — ${o.customer.name || ''}${o.address ? ' — ' + o.address : ''}`; }
   const it = x.signoff.items || [], got = it.filter((i) => i.received).length;
   const when = new Date(x.signed_at).toLocaleString('en-AU', { timeZone: 'Australia/Sydney', weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' });
@@ -779,6 +779,8 @@ async function renderDeliveries() {
         <strong>${ref}</strong> ${esc(x.name)}${x.phone ? ` · ${esc(x.phone)}` : ''}<br>
         <span class="muted">${esc(x.address || x.suburb || 'No address')} · ${kmText(x)}</span>${x.kind === 'order' && !x.paid ? ' <span class="status unpaid">Not paid yet</span>' : ''}
         ${missingInfo(x) ? ' <span class="status due">Needs address/phone</span>' : ''}
+        ${x.together && !x.delivered ? `<br><span class="status" style="font-size:12px;background:#f3eefc;color:#3d2a73">🔗 One trip with ${esc(x.together.names.join(', '))}${x.groupTripMin ? ` · ~${Math.round(x.groupTripMin / 15) * 15 >= 60 ? (Math.round(x.groupTripMin / 15) * 15 / 60).toFixed(2).replace(/\.?0+$/, '') + ' h' : x.groupTripMin + ' min'} for the whole run` : ''}</span>` : ''}
+        ${x.parts ? `<br><span class="muted" style="font-size:12px">Drop ${x.part} of ${x.parts} from one calendar booking — the driver sees each as its own stop.</span>` : ''}
         ${x.dupOf ? `<br><span class="error" style="font-size:13px">⚠ Same MYOB invoice as website order #${esc(x.dupOf.reference)} — shown once on the driver’s run.</span>` : ''}
         ${x.clash ? `<br><span class="error" style="font-size:13px">⚠ Time clash: ${esc(x.clash)}. Move one of them.</span>` : ''}${x.late ? '<br><span class="error" style="font-size:13px">⚠ Likely to finish after closing time.</span>' : ''}<br>
         ${progressChips(x)}${docket}${x.photo ? ` <a href="#" data-pod="${esc(x.photo)}">📷</a>` : ''}${x.driverNote && !x.delivered ? ` <span class="error" style="font-size:12px">⚠ Driver: ${esc(x.driverNote)}</span>` : ''}</div>
@@ -786,8 +788,9 @@ async function renderDeliveries() {
         <label>Day <input type="date" data-sdate="${esc(x.id)}" value="${esc(x.date || '')}" min="${today}"></label>
         ${x.date ? `<label>Time <select data-swin="${esc(x.id)}">${windowOptions(x.date, x.window)}</select></label>` : ''}
         ${x.date && x.window ? (x.email ? `<button class="remove" data-notify="${esc(x.id)}">${x.noticeSentAt ? '✉ Emailed ' + sydTimeOf(x.noticeSentAt) + ' – resend' : '✉ Email time to customer'}</button>` : '<span class="muted" style="font-size:12px">No email – call them</span>') : ''}`
+        : x.kind === 'calendar' && x.part > 1 ? '<span class="muted" style="font-size:12px">Details: edit drop 1</span>'
         : x.kind === 'calendar' ? `<button class="remove" data-caledit="${esc(x.eventId)}">${missingInfo(x) ? 'Add address & details' : 'Edit details'}</button>` : ''}</div>
-      ${x.kind === 'calendar' ? `<form class="form" data-cal="${esc(x.eventId)}" hidden style="margin-top:10px;grid-column:1/-1">
+      ${x.kind === 'calendar' && !(x.part > 1) ? `<form class="form" data-cal="${esc(x.eventId)}" hidden style="margin-top:10px;grid-column:1/-1">
           <div><label>Customer name</label><input name="customer_name" maxlength="100" value="${esc(x.cal.customer_name || '')}"></div>
           <div><label>Phone</label><input name="phone" maxlength="40" value="${esc(x.cal.phone || '')}"></div>
           <div class="full"><label>Street address <span class="muted">(calendar says: ${esc(x.cal.location || x.cal.suburb || '—')})</span></label><input name="address" maxlength="300" value="${esc(x.cal.address || '')}" placeholder="e.g. 10 Smith St, ${esc(x.cal.suburb || 'Suburb')} NSW 2000"></div>
@@ -808,7 +811,7 @@ async function renderDeliveries() {
       .loadbar{flex:1;min-width:140px;height:8px;background:var(--line);border-radius:4px;overflow:hidden}.loadbar span{display:block;height:8px;background:var(--brand)}
       @media (max-width:760px){.sched-stop{grid-template-columns:1fr}.sched-acts{align-items:flex-start}}</style>
     ${attentionHtml(d.attention)}
-    <div class="info-box" style="margin-bottom:16px">Every delivery in one place: website &amp; phone orders (from the order desk) and MYOB deliveries booked in the Outlook calendar (copied in every hour). Give website orders a day and a 2-hour time window here — they go straight onto the driver’s app. Suggested times assume each delivery is a round trip from Auburn at about ${d.planning.kmh} km/h plus ${d.planning.unloadMin} min unloading and ${d.planning.loadMin} min loading.</div>
+    <div class="info-box" style="margin-bottom:16px">Every delivery in one place: website &amp; phone orders (from the order desk) and MYOB deliveries booked in the Outlook calendar (copied in every hour). Give website orders a day and a 2-hour time window here — they go straight onto the driver’s app. Deliveries marked 🔗 can be loaded together and done in one trip (same time and on the way, or one calendar booking like “Inv45548/Epping+Inv45839/West Pennant Hills”); the driver gets a “Start trip — all together” button. Other suggested times assume each delivery is a round trip from Auburn at about ${d.planning.kmh} km/h plus ${d.planning.unloadMin} min unloading and ${d.planning.loadMin} min loading.</div>
     ${d.needsDate.length ? `<div class="sched-day" style="border-color:#e9b949"><h3 style="background:#fff8e1">⚠ ${d.needsDate.length} delivery order${d.needsDate.length === 1 ? '' : 's'} need${d.needsDate.length === 1 ? 's' : ''} a delivery day</h3>${d.needsDate.map((x) => stopHtml(x, null)).join('')}</div>` : ''}
     ${shown.map((day) => { const live = day.stops.filter((x) => !x.cancelled), pct = Math.min(100, Math.round(day.usedMin / day.availMin * 100));
       const canPlan = live.some((x) => x.kind === 'order' && !x.window && !x.delivered && x.suggestion && x.suggestion.fits);
@@ -946,7 +949,7 @@ async function renderDriverPay(host) {
   const people = [...ids].map((id) => (drivers || []).find((d) => d.id === id) || { id, email: 'office login', full_name: 'Office login' });
   if (!payDriver || !ids.has(payDriver)) payDriver = (people[0] || {}).id || null;
   const calName = Object.fromEntries((cal || []).map((c) => ['cal:' + c.event_id, c.customer_name ? `${c.customer_name} (${c.subject})` : c.subject]));
-  const tripName = (t) => calName[t.order_id] || ((typeof orders !== 'undefined' && orders.find((o) => o.id === t.order_id)) || {}).reference && '#' + orders.find((o) => o.id === t.order_id).reference || t.order_id.slice(-8);
+  const tripName = (t) => calName[t.order_id] || (calName[t.order_id.split('#')[0]] && calName[t.order_id.split('#')[0]] + ' · drop ' + t.order_id.split('#')[1]) || ((typeof orders !== 'undefined' && orders.find((o) => o.id === t.order_id)) || {}).reference && '#' + orders.find((o) => o.id === t.order_id).reference || t.order_id.slice(-8);
   const rateSet = rates.hourly_rate != null && rates.delivery_fee != null;
   const myShifts = shifts.filter((x) => x.driver_id === payDriver), myTrips = trips.filter((t) => (t.trip_driver || payDriver) === payDriver);
   const days = [...Array(7)].map((_, i) => addDays(payWeek, i));
