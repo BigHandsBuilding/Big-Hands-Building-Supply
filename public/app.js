@@ -33,8 +33,17 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 const qs = (k) => new URLSearchParams(location.search).get(k);
 
 /* ---------- Catalogue ---------- */
-let _catalog;
-async function getCatalog() {
+// Smaller copy of our own product/project photos for grids and cards (full size still used in galleries and lightboxes).
+// src + srcset so phones get the small copy and big/retina screens still get the sharp original.
+const imgSrc = (src, sizes) => thumb(src) === src ? `src="${esc(src)}"` : `src="${esc(thumb(src))}" srcset="${esc(thumb(src))} ${/\/projects\//.test(src) ? 800 : 640}w, ${esc(src)} 1600w" sizes="${sizes}"`;
+const thumb = (src) => /^\/img\/(products|projects)\/[^?]+\.(jpe?g|png|webp)$/i.test(src || '') ? src.replace(/^\/img\//, '/img/thumbs/').replace(/\.(png|webp|jpeg)$/i, '.jpg') : src;
+let _catalog, _catalogP;
+// One download per page, even when the header and the page ask for the catalogue at the same moment.
+function getCatalog() {
+  if (!_catalogP) _catalogP = loadCatalog().catch((e) => { _catalogP = null; throw e; });
+  return _catalogP;
+}
+async function loadCatalog() {
   if (!_catalog) {
     _catalog = await fetch('/api/catalog').then((r) => r.json());
     _catalog.byHandle = Object.fromEntries(_catalog.products.map((p) => [p.handle, p]));
@@ -106,7 +115,7 @@ function productCard(p) {
     ? `<button class="btn" onclick="Cart.add('${esc(p.variants[0].id)}')">Add to cart</button>`
     : `<a class="btn ghost" href="${url}">${priceInfo(p).onRequest ? 'Request a quote' : 'Select options'}</a>`;
   return `<div class="card">
-    <a class="thumb" href="${url}"><img src="${esc(p.images[0] || '/img/logo.png')}" alt="${esc(p.title)}" loading="lazy"></a>
+    <a class="thumb" href="${url}"><img src="${esc(thumb(p.images[0]) || '/img/logo.png')}" alt="${esc(p.title)}" loading="lazy"></a>
     <div class="body">
       <h3><a href="${url}">${esc(p.title)}</a></h3>
       <div>${priceHtml(p)}</div>

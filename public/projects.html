@@ -37,7 +37,7 @@ function draw() {
   document.querySelectorAll('[data-cat]').forEach((a) => a.onclick = (e) => { e.preventDefault(); cat = a.dataset.cat; draw(); });
   const list = photos.filter((p) => !cat || p.category === cat);
   document.getElementById('grid').innerHTML = list.length ? list.map((p, i) => `
-    <figure><a href="#" data-i="${i}"><img src="${esc(photoUrl(p.path))}" alt="${esc(p.caption || p.category)}" loading="lazy"></a>
+    <figure><a href="#" data-i="${i}"><img ${imgSrc(photoUrl(p.path), '(max-width:720px) 50vw, 33vw')} alt="${esc(p.caption || p.category)}" loading="lazy"></a>
     <figcaption>${esc(p.caption || p.category)}</figcaption></figure>`).join('') : '<p>New project photos are coming soon.</p>';
   document.querySelectorAll('[data-i]').forEach((a) => a.onclick = (e) => { e.preventDefault(); open(list, +a.dataset.i); });
 }
