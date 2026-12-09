@@ -788,9 +788,8 @@ async function renderDeliveries() {
         <label>Day <input type="date" data-sdate="${esc(x.id)}" value="${esc(x.date || '')}" min="${today}"></label>
         ${x.date ? `<label>Time <select data-swin="${esc(x.id)}">${windowOptions(x.date, x.window)}</select></label>` : ''}
         ${x.date && x.window ? (x.email ? `<button class="remove" data-notify="${esc(x.id)}">${x.noticeSentAt ? '✉ Emailed ' + sydTimeOf(x.noticeSentAt) + ' – resend' : '✉ Email time to customer'}</button>` : '<span class="muted" style="font-size:12px">No email – call them</span>') : ''}`
-        : x.kind === 'calendar' && x.part > 1 ? '<span class="muted" style="font-size:12px">Details: edit drop 1</span>'
-        : x.kind === 'calendar' ? `<button class="remove" data-caledit="${esc(x.eventId)}">${missingInfo(x) ? 'Add address & details' : 'Edit details'}</button>` : ''}</div>
-      ${x.kind === 'calendar' && !(x.part > 1) ? `<form class="form" data-cal="${esc(x.eventId)}" hidden style="margin-top:10px;grid-column:1/-1">
+        : x.kind === 'calendar' ? `<button class="remove" data-caledit="${esc(x.id)}">${missingInfo(x) ? 'Add address & details' : 'Edit details'}</button>` : ''}</div>
+      ${x.kind === 'calendar' ? `<form class="form" data-cal="${esc(x.eventId)}" data-calid="${esc(x.id)}" data-part="${x.part || ''}" data-parts="${x.parts || ''}" hidden style="margin-top:10px;grid-column:1/-1">
           <div><label>Customer name</label><input name="customer_name" maxlength="100" value="${esc(x.cal.customer_name || '')}"></div>
           <div><label>Phone</label><input name="phone" maxlength="40" value="${esc(x.cal.phone || '')}"></div>
           <div class="full"><label>Street address <span class="muted">(calendar says: ${esc(x.cal.location || x.cal.suburb || '—')})</span></label><input name="address" maxlength="300" value="${esc(x.cal.address || '')}" placeholder="e.g. 10 Smith St, ${esc(x.cal.suburb || 'Suburb')} NSW 2000"></div>
@@ -859,13 +858,21 @@ async function renderDeliveries() {
     if (!r.ok) { b.disabled = false; return alert(out.error || 'Could not send'); }
     toast('Emailed the customer'); reload();
   });
-  tab.querySelectorAll('[data-caledit]').forEach((b) => b.onclick = () => { const f = tab.querySelector(`form[data-cal="${CSS.escape(b.dataset.caledit)}"]`); f.hidden = !f.hidden; });
+  tab.querySelectorAll('[data-caledit]').forEach((b) => b.onclick = () => { const f = tab.querySelector(`form[data-calid="${CSS.escape(b.dataset.caledit)}"]`); f.hidden = !f.hidden; });
   tab.querySelectorAll('form[data-cal]').forEach((f) => f.onsubmit = async (e) => {
     e.preventDefault();
     const v = (n) => f.elements[n].value.trim();
     const patch = { customer_name: v('customer_name') || null, phone: v('phone') || null, address: v('address') || null, notes: v('notes') || null, items: textToItems(f.elements.items.value) };
     if (!patch.items.length) patch.items = null;
-    const { error } = await sb.from('calendar_deliveries').update(patch).eq('event_id', f.dataset.cal);
+    let error;
+    if (f.dataset.part) {
+      // One drop of a multi-drop booking: its details live in the booking's `drops` list.
+      const { data: row, error: e1 } = await sb.from('calendar_deliveries').select('drops').eq('event_id', f.dataset.cal).single();
+      if (e1) return alert(friendlyError(e1));
+      const drops = Array.from({ length: Math.max(+f.dataset.parts, (row.drops || []).length) }, (_, i) => (row.drops || [])[i] || {});
+      drops[+f.dataset.part - 1] = patch;
+      ({ error } = await sb.from('calendar_deliveries').update({ drops }).eq('event_id', f.dataset.cal));
+    } else ({ error } = await sb.from('calendar_deliveries').update(patch).eq('event_id', f.dataset.cal));
     if (error) return alert(friendlyError(error));
     toast('Saved — the driver’s app shows it now'); reload();
   });

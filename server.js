@@ -909,7 +909,7 @@ async function calendarBookings(req, fromDay, toDay) {
 // One calendar booking can hold several drops on one run: "Inv45548/Epping+Inv45839/West Pennant hills".
 // Each drop becomes its own stop (id cal:<event>#1, #2 …) so it's packed, signed for and paid separately,
 // and they're marked to go on the same trip. Details typed in the office (address, phone, packing list) belong
-// to the whole booking, so a drop only keeps the phone and notes.
+// per drop are kept in the booking's `drops` list (one entry per drop, in order).
 function splitCalendar(rows) {
   const out = [];
   for (const r of rows) {
@@ -917,10 +917,12 @@ function splitCalendar(rows) {
     const refs = parts.map((p) => (p.match(/\d{4,}/) || [])[0]);
     if (parts.length < 2 || refs.some((x) => !x)) { out.push(r); continue; }
     parts.forEach((p, i) => {
+      const d = (Array.isArray(r.drops) && r.drops[i]) || {};
       const suburb = p.replace(/^(inv(oice)?)?\s*#?\s*\d{4,}\s*[\/:,-]?\s*/i, '').trim();
       out.push({ ...r, event_id: `${r.event_id}#${i + 1}`, calEventId: r.event_id, part: i + 1, parts: parts.length,
-        subject: (/^inv/i.test(p) ? p : 'Inv' + p).replace(/\s+/g, ' '), invoice_refs: refs[i], suburb, address: null, location: null,
-        customer_name: null, items: [], tripGroup: r.event_id });
+        subject: (/^inv/i.test(p) ? p : 'Inv' + p).replace(/\s+/g, ' '), invoice_refs: refs[i], suburb, address: d.address || null, location: null,
+        customer_name: d.customer_name || null, phone: d.phone || r.phone || null, notes: d.notes || r.notes || null,
+        items: Array.isArray(d.items) ? d.items : [], tripGroup: r.event_id });
     });
   }
   return out;
