@@ -1288,7 +1288,7 @@ async function renderPromotions() {
   const state = (p) => !p.active ? ['Stopped', 'due'] : p.starts_on > today ? ['Starts ' + fmtDay(p.starts_on), 'due'] : p.ends_on && p.ends_on < today ? ['Ended', ''] : ['Running now', 'paid'];
   const picked = new Set();
   tab.innerHTML = `
-    <div class="info-box" style="margin-bottom:16px">Promotions take a % off the regular price on the website, at checkout and in phone/counter orders. Prices update on the site within about a minute. If a product also has bulk pricing, the customer gets whichever price is lower (they don’t add together).</div>
+    <div class="info-box" style="margin-bottom:16px">Promotions take a % off the regular price on the website, at checkout and in phone/counter orders. Prices update on the site within a couple of minutes. If a product also has bulk pricing, the customer gets whichever price is lower (they don’t add together).</div>
     <form class="form" id="pr-form" style="max-width:820px">
       <div><label for="pr-name">Promotion name (customers see this)</label><input id="pr-name" required maxlength="80" placeholder="e.g. Christmas decking sale"></div>
       <div class="full"><label>Discount</label>
