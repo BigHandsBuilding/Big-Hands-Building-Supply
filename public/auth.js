@@ -97,6 +97,7 @@ async function updateAccountLink() {
   const link = document.getElementById('account-link');
   if (!link) return;
   const s = await Auth.session();
-  link.textContent = s ? '👤 My account' : '👤 Log in';
+  if (typeof accountLinkHtml === 'function') link.innerHTML = accountLinkHtml(!!s);
+  else link.textContent = s ? 'My account' : 'Log in';
 }
 sb.auth.onAuthStateChange(() => updateAccountLink());

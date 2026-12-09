@@ -130,23 +130,39 @@ function isLoggedIn() {
   try { return Object.keys(localStorage).some((k) => /^sb-.*-auth-token$/.test(k)); } catch { return false; }
 }
 
+// Simple line icons used in the header and footer (inherit the text colour).
+const icon = (d, size = 20) => `<svg class="ico" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
+const ICONS = {
+  phone: '<path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.7a2 2 0 0 1-.5 2.1L8 9.8a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.7.7a2 2 0 0 1 1.7 2z"/>',
+  user: '<path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>',
+  cart: '<circle cx="9" cy="21" r="1"/><circle cx="20" cy="21" r="1"/><path d="M1 1h4l2.7 13.4a2 2 0 0 0 2 1.6h9.7a2 2 0 0 0 2-1.6L23 6H6"/>',
+  search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
+  menu: '<path d="M3 6h18M3 12h18M3 18h18"/>',
+  pin: '<path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0z"/><circle cx="12" cy="10" r="3"/>',
+  mail: '<rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-10 6L2 7"/>',
+  clock: '<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>',
+  chevron: '<path d="m6 9 6 6 6-6"/>',
+};
+// Header account link contents (also used by auth.js once the login state is known).
+const accountLinkHtml = (loggedIn) => `${icon(ICONS.user)}<span class="lbl">${loggedIn ? 'My account' : 'Log in'}</span>`;
+
 async function renderChrome() {
   const header = `
     ${SITE.notice ? `<div class="notice-bar">${esc(SITE.notice)}</div>` : ''}
     <header class="site">
       <div class="wrap row">
-        <button class="menu-toggle" aria-label="Menu" onclick="document.querySelector('nav.main').classList.toggle('open')">☰</button>
+        <button class="menu-toggle" aria-label="Menu" onclick="document.querySelector('nav.main').classList.toggle('open')">${icon(ICONS.menu, 24)}</button>
         <a class="logo" href="/"><img src="/img/logo.png" alt="Big Hands Building Supply"></a>
-        <form class="search" action="/shop"><input name="q" type="search" placeholder="Search products…" value="${esc(qs('q') || '')}"><button>Search</button></form>
+        <form class="search" action="/shop"><input name="q" type="search" placeholder="Search products…" value="${esc(qs('q') || '')}"><button aria-label="Search">${icon(ICONS.search, 18)}<span class="lbl">Search</span></button></form>
         <div class="head-actions">
-          <a class="phone" href="tel:${SITE.phone.replace(/\s/g, '')}" aria-label="Call us on ${SITE.phone}">📞 ${SITE.phone}</a>
-          <a class="cart-link" id="account-link" href="/account">👤 ${isLoggedIn() ? 'My account' : 'Log in'}</a>
-          <a class="cart-link" href="/cart">🛒 Cart<span class="badge" id="cart-count">0</span></a>
+          <a class="phone" href="tel:${SITE.phone.replace(/\s/g, '')}" aria-label="Call us on ${SITE.phone}">${icon(ICONS.phone)}<span class="lbl">${SITE.phone}</span></a>
+          <a class="cart-link" id="account-link" href="/account">${accountLinkHtml(isLoggedIn())}</a>
+          <a class="cart-link" href="/cart" aria-label="Cart">${icon(ICONS.cart)}<span class="lbl">Cart</span><span class="badge" id="cart-count">0</span></a>
         </div>
       </div>
       <nav class="main"><div class="wrap">
         <a href="/">Home</a>
-        <div class="dd" tabindex="0"><span>Our Products ▾</span><div class="dd-menu" id="nav-cats"><a href="/shop">All Products</a></div></div>
+        <div class="dd" tabindex="0"><span>Our Products ${icon(ICONS.chevron, 16)}</span><div class="dd-menu" id="nav-cats"><a href="/shop">All Products</a></div></div>
         <a href="/installation-guides">Installation Guides</a>
         <a href="/projects">Projects</a>
         <a href="/about">About Us</a>
@@ -157,10 +173,10 @@ async function renderChrome() {
   const footer = `
     <footer class="site"><div class="wrap">
       <div class="cols">
-        <div><img src="/img/logo.png" alt="" style="height:70px;background:#fff;border-radius:4px;padding:4px"><p>${esc(SITE.addressNote.replace('Opposite', 'We are conveniently located in Auburn, just opposite'))}.</p></div>
+        <div><img class="foot-logo" src="/img/logo.png" alt=""><p>${esc(SITE.addressNote.replace('Opposite', 'We are conveniently located in Auburn, just opposite'))}.</p></div>
         <div><h4>Quick Links</h4><a href="/">Home</a><a href="/about">About Us</a><a href="/shop">Shop</a><a href="/installation-guides">Installation Guides</a><a href="/projects">Projects</a><a href="/contact">Contact Us</a><a href="/contact#quote">Get a Quote</a><a href="/post-job">Find an installer</a><a href="/tradie">Tradie login</a><a href="/connection-terms">Installer connection terms</a><a href="/policies">Delivery &amp; returns</a></div>
         <div><h4>Products</h4><div id="foot-cats"></div></div>
-        <div><h4>Contact Info</h4><p>📍 ${esc(SITE.address)}</p><a href="mailto:${SITE.email}">✉ ${SITE.email}</a><a href="tel:${SITE.phone.replace(/\s/g, '')}">📞 ${SITE.phone}</a><p style="margin-top:10px">🕒 ${SITE.hours.map(([d, h]) => `${d}: ${h}`).join('<br>')}</p></div>
+        <div class="foot-contact"><h4>Contact Info</h4><p>${icon(ICONS.pin, 18)}<span>${esc(SITE.address)}</span></p><a href="mailto:${SITE.email}">${icon(ICONS.mail, 18)}<span>${SITE.email}</span></a><a href="tel:${SITE.phone.replace(/\s/g, '')}">${icon(ICONS.phone, 18)}<span>${SITE.phone}</span></a><p>${icon(ICONS.clock, 18)}<span>${SITE.hours.map(([d, h]) => `${d}: ${h}`).join('<br>')}</span></p></div>
       </div>
       <div class="copy"><span>© ${new Date().getFullYear()} Big Hands Building Supply Australia Pty Ltd · ABN 36 617 480 396. All prices in AUD and include GST.</span><span>Secure payments by Stripe</span></div>
     </div></footer>`;
