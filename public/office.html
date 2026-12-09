@@ -376,7 +376,7 @@ async function renderEnquiries({ quiet = false } = {}) {
   const schip = (f, label) => `<a href="#" class="chip ${enqSource === f ? 'active' : ''}" data-s="${f}">${label}</a>`;
   tab.innerHTML = `<div class="chips" id="e-filter">${chip('action', `Needs action (${needsAction.length})`)}${chip('open', `Open (${open.length})`)}${chip('new', 'New')}${chip('done', 'Won / closed')}${chip('all', 'All')}</div>
     ${sources.length > 1 ? `<div class="chips" id="e-source">${schip('', 'Every source')}${sources.map((x) => schip(x, (SOURCE[x] || ['', x]).join(' '))).join('')}</div>` : ''}<div id="e-list"></div>
-    <p class="muted">Enquiries from the website’s Contact page, plus emails and Gumtree messages to info@ (brought in automatically several times a day). Click <strong>Reply</strong> to answer by email (Gumtree replies reach the buyer through Gumtree), then update the status so everyone can see where it’s up to.</p>`;
+    <p class="muted">Enquiries from the website’s Contact page, plus emails and Gumtree messages to info@ (brought in automatically every hour). Click <strong>Reply</strong> to answer by email (Gumtree replies reach the buyer through Gumtree), then update the status so everyone can see where it’s up to.</p>`;
   const draw = () => {
     const list = rows.filter((r) => (!enqSource || (r.source || 'website') === enqSource) &&
       (enqFilter === 'all' || (enqFilter === 'action' ? needsAction.includes(r) : enqFilter === 'open' ? open.includes(r) : enqFilter === 'new' ? r.status === 'new' : ['won', 'closed'].includes(r.status))));
