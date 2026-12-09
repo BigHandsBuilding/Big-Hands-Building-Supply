@@ -54,7 +54,7 @@ async function render() {
     <table class="cart">
       <tr><th class="hide-sm"></th><th>Product</th><th class="hide-sm">Price</th><th>Qty</th><th>Total</th><th></th></tr>
       ${rows.map((r) => `<tr>
-        <td class="hide-sm"><img src="${esc(r.variant.image || r.product.images[0] || '/img/logo.png')}" alt=""></td>
+        <td class="hide-sm"><img src="${esc(thumb(r.variant.image || r.product.images[0]) || '/img/logo.png')}" alt=""></td>
         <td><a href="/product?handle=${encodeURIComponent(r.product.handle)}">${esc(r.product.title)}</a>
           ${r.variant.options.length && r.variant.title !== r.product.title ? `<div class="muted">${esc(r.variant.title)}</div>` : ''}
           ${r.unit < r.variant.price ? `<div class="stock">${r.pc > 0 && r.unit === Math.round(r.variant.price * (100 - r.pc)) / 100 ? `${r.pc}% off – ${esc(r.variant.promo.name)}${r.variant.promo.tiers ? ` (${r.pq} ${esc(r.variant.promo.unit || 'items')} in this order)` : ''}` : 'Bulk price applied'}: ${money(r.unit)} each (was ${money(r.variant.price)})</div>` : ''}

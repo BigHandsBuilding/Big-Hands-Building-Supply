@@ -90,7 +90,7 @@ app.get('/shop', (req, res) => {
 // Search engines: robots.txt and a sitemap of every page, category and product.
 const siteBase = (req) => `https://${req.headers['x-forwarded-host'] || req.headers.host}`;
 app.get('/robots.txt', (req, res) => res.type('text/plain').send(
-  `User-agent: *\nDisallow: /office\nDisallow: /account\nDisallow: /tradie\nDisallow: /cart\nDisallow: /api/\nSitemap: ${siteBase(req)}/sitemap.xml\n`));
+  `User-agent: *\nDisallow: /office\nDisallow: /driver\nDisallow: /account\nDisallow: /tradie\nDisallow: /cart\nDisallow: /success\nDisallow: /order-placed\nDisallow: /api/\nSitemap: ${siteBase(req)}/sitemap.xml\n`));
 app.get('/sitemap.xml', (req, res) => {
   const b = siteBase(req), fs = require('fs');
   let guides = [];
@@ -270,7 +270,7 @@ app.post('/api/order-in-person', async (req, res) => {
       pending_invoice_items_behavior: 'exclude',
       description: `Website order – PAY IN PERSON. ${howLabel}`,
       custom_fields: [{ name: 'Payment', value: 'Pay in person' }, { name: 'Fulfilment', value: fulfilment === 'delivery' ? 'Delivery' : 'Pick up' }],
-      footer: notes ? `Customer notes: ${notes}` : undefined,
+      footer: invoiceFooter(notes ? `Customer notes: ${notes}` : ''),
       metadata: { source: 'website', payment: 'in_person', fulfilment, phone, customer_name: name, address: address.slice(0, 450), notes,
                   ...(fulfilment === 'delivery' ? { delivery_postcode: d.quote.postcode, delivery_suburb: d.suburb, delivery_fee: feeKnown ? String(d.quote.fee) : 'to confirm', delivery_km: String(d.quote.km) } : {}) },
     });
@@ -428,6 +428,8 @@ async function sessionItems(s) {
 }
 // Invoices replaced by an edited version (see /api/office/order/:id/replace) are hidden; the new one carries on.
 // metadata.hidden: test orders cleared from the system (Stripe never deletes finalised invoices, so they're tagged and skipped).
+// Every price we sell at includes GST; an Australian tax invoice must say so (or show the GST amount).
+const invoiceFooter = (notes) => [notes, 'Total price includes GST. Big Hands Building Supply Australia Pty Ltd · ABN 36 617 480 396'].filter(Boolean).join('\n').slice(0, 5000);
 const isWebsiteInvoice = (inv) => inv.metadata && inv.metadata.source === 'website' && inv.status !== 'draft' && !inv.metadata.replaced_by && !inv.metadata.hidden;
 function invoiceToOrder(inv) {
   const office = inv.metadata.channel === 'office';
@@ -601,7 +603,7 @@ app.post('/api/office/orders', async (req, res) => {
       pending_invoice_items_behavior: 'exclude',
       description: `${channel === 'counter' ? 'Counter' : 'Phone'} order. ${howLabel}`,
       custom_fields: [{ name: 'Order type', value: channel === 'counter' ? 'Counter order' : 'Phone order' }, { name: 'Fulfilment', value: fulfilment === 'delivery' ? 'Delivery' : 'Pick up' }],
-      footer: notes ? `Notes: ${notes}` : undefined,
+      footer: invoiceFooter(notes ? `Notes: ${notes}` : ''),
       metadata: { source: 'website', channel: 'office', order_type: channel, payment, paid_method: paidMethod, fulfilment, phone, customer_name: name,
                   address: address.slice(0, 450), notes, entered_by: (user.email || '').slice(0, 100) },
     });
@@ -645,7 +647,7 @@ app.post('/api/office/order/:id/replace', async (req, res) => {
       days_until_due: 7, auto_advance: false, pending_invoice_items_behavior: 'exclude',
       description: `${kind} (edited, replaces ${old.number}). ${howLabel}`,
       custom_fields: [...custom, { name: 'Fulfilment', value: fulfilment === 'delivery' ? 'Delivery' : 'Pick up' }, { name: 'Replaces', value: String(old.number).slice(0, 30) }].slice(0, 4),
-      footer: notes ? `Notes: ${notes}` : undefined,
+      footer: invoiceFooter(notes ? `Notes: ${notes}` : ''),
       metadata: { ...md, fulfilment, address: address.slice(0, 450), notes, replaces: old.number || old.id, replaces_id: old.id,
                   edited_by: (user.email || '').slice(0, 100), replaced_by: '' },
     });

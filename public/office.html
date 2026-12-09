@@ -45,6 +45,8 @@ async function start() {
   // Check for new orders and enquiries every minute (skipped while someone is typing or choosing).
   setInterval(() => {
     if (document.hidden || document.querySelector('#tab input:focus, #tab select:focus, #tab textarea:focus')) return;
+    // A half-written enquiry reply would be wiped by the refresh, so wait until it's sent or cleared.
+    if ([...document.querySelectorAll('#tab textarea[data-replybox]')].some((t) => t.value.trim())) return;
     if (currentTab === 'orders') renderOrders({ quiet: true });
     if (currentTab === 'enquiries') renderEnquiries({ quiet: true });
     updateBadges();
@@ -236,7 +238,10 @@ async function renderOrders({ quiet = false } = {}) {
       if (el.checked) {
         ref = prompt('MYOB invoice number for this order (e.g. 45740)?\n\nThis links it to the delivery booking in the Outlook calendar, so it only shows once on the driver’s run.', (statusById[el.dataset.myob] || {}).myob_ref || '');
         if (ref === null) { el.checked = false; return; }
-        ref = ref.trim().slice(0, 40) || null;
+        // Keep just the number ("Inv 0045740" → "45740") so it matches calendar bookings and emails.
+        const digits = (ref.match(/\d{4,8}/) || [''])[0].replace(/^0+/, '');
+        if (ref.trim() && !/^\d{4,6}$/.test(digits)) { alert('That doesn’t look like a MYOB invoice number — type just the number, e.g. 45740.'); el.checked = false; return; }
+        ref = digits || null;
       }
       await saveStatus(el.dataset.myob, { myob_entered_at: el.checked ? new Date().toISOString() : null, myob_ref: el.checked ? ref : null });
       renderOrders({ quiet: true });
@@ -454,13 +459,17 @@ async function renderEnquiries({ quiet = false } = {}) {
   draw();
 }
 
+// Saves only the columns that changed, so an old copy on this screen can't undo what someone else (or the driver) just did.
 async function saveStatus(orderId, changes) {
-  const cur = statusById[orderId] || { order_id: orderId, status: 'new' };
   const s = await Auth.session();
-  const row = { order_id: orderId, status: cur.status, delivery_date: cur.delivery_date || null, printed_at: cur.printed_at || null, ...changes, updated_at: new Date().toISOString(), updated_by: s.user.id };
-  const { data, error } = await sb.from('order_status').upsert(row).select().single();
-  if (error) { alert(friendlyError(error)); return; }
-  statusById[orderId] = data; toast('Saved');
+  const patch = { ...changes, updated_at: new Date().toISOString(), updated_by: s.user.id };
+  let { data, error } = await sb.from('order_status').update(patch).eq('order_id', orderId).select();
+  if (!error && !data.length) {
+    ({ data, error } = await sb.from('order_status').insert({ order_id: orderId, status: 'new', ...patch }).select());
+    if (error && error.code === '23505') ({ data, error } = await sb.from('order_status').update(patch).eq('order_id', orderId).select()); // someone else created it a moment ago
+  }
+  if (error) { alert(friendlyError(error)); return false; }
+  statusById[orderId] = data[0]; toast('Saved'); return true;
 }
 
 // An item description may carry a staff note: "Product – options — NOTE: cut to 2 × 3.0m".
@@ -876,10 +885,13 @@ async function renderDeliveries() {
     const x = byId[b.dataset.notify]; if (!x || !x.window) return;
     if (!confirm(`Email ${x.email} that their delivery is ${new Date(x.date + 'T00:00').toLocaleDateString('en-AU', { weekday: 'long', day: 'numeric', month: 'long' })}, ${x.window.text}?`)) return;
     b.disabled = true;
-    const s = await Auth.session();
-    const r = await fetch('/api/office/delivery-notice', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + s.access_token },
-      body: JSON.stringify({ orderId: x.id, to: x.email, name: x.name, reference: x.reference, address: x.address, date: x.date, start: hhmmOf(x.window.start), end: hhmmOf(x.window.end) }) });
-    const out = await r.json().catch(() => ({}));
+    let r, out;
+    try {
+      const s = await Auth.session();
+      r = await fetch('/api/office/delivery-notice', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + s.access_token },
+        body: JSON.stringify({ orderId: x.id, to: x.email, name: x.name, reference: x.reference, address: x.address, date: x.date, start: hhmmOf(x.window.start), end: hhmmOf(x.window.end) }) });
+      out = await r.json().catch(() => ({}));
+    } catch { b.disabled = false; return alert('Couldn’t reach the website — check the internet connection and try again.'); }
     if (!r.ok) { b.disabled = false; return alert(out.error || 'Could not send'); }
     toast('Emailed the customer'); reload();
   });
@@ -974,8 +986,9 @@ function sydStamp(day, text) {
   return null;
 }
 // Shown inside the Staff tab (folded away until opened). Until MYOB payroll is linked, use the CSV to enter hours in MYOB.
+let paySeq = 0;
 async function renderDriverPay(host) {
-  const tab = host, seq = tabSeq;
+  const tab = host, seq = tabSeq, mySeq = ++paySeq; // quick Prev/Next clicks: only the latest week is drawn
   tab.innerHTML = 'Loading…';
   payWeek = payWeek || mondayOf(sydToday());
   const end = addDays(payWeek, 7), fromIso = new Date(payWeek + 'T00:00:00+11:00').getTime() - 864e5, toIso = new Date(end + 'T00:00:00+10:00').getTime() + 864e5;
@@ -986,7 +999,7 @@ async function renderDriverPay(host) {
     sb.from('order_status').select('order_id, status, trip_started_at, trip_returned_at, trip_driver, driver_note').gte('trip_started_at', new Date(fromIso).toISOString()).lt('trip_started_at', new Date(toIso).toISOString()),
     sb.from('calendar_deliveries').select('event_id, subject, customer_name').gte('starts_at', new Date(fromIso).toISOString()).lt('starts_at', new Date(toIso).toISOString()),
   ]);
-  if (seq !== tabSeq) return;
+  if (seq !== tabSeq || mySeq !== paySeq) return;
   const err = e1 || e2 || e3; if (err) { tab.innerHTML = `<p class="error">${esc(friendlyError(err))}</p>`; return; }
   const DOMAIN = '@staff.bighandsbuildingsupplies.com.au';
   const nameOf = (d) => d.full_name || d.email.replace(DOMAIN, '');
@@ -1068,8 +1081,11 @@ async function renderDriverPay(host) {
     const st = prompt('Clock-on time (e.g. 6:55am):', sydTimeOf(x.started_at)); if (st === null) return;
     const en = prompt('Clock-off time (e.g. 4:30pm):', x.ended_at ? sydTimeOf(x.ended_at) : ''); if (en === null) return;
     const br = prompt('Unpaid break in minutes (leave 0 to use the automatic break):', String(x.break_minutes)); if (br === null) return;
-    const a1 = sydStamp(x.work_date, st), b1 = en.trim() ? sydStamp(x.work_date, en) : null;
+    const a1 = sydStamp(x.work_date, st); let b1 = en.trim() ? sydStamp(x.work_date, en) : null;
     if (!a1 || (en.trim() && !b1)) return alert('Please type times like 6:55am or 16:30.');
+    // "4:30" with no am/pm after a morning start means 4:30pm.
+    if (b1 && b1 <= a1 && !/[ap]\.?m/i.test(en)) { const pm = sydStamp(x.work_date, en.trim() + 'pm'); if (pm && pm > a1) b1 = pm; }
+    if (b1 && b1 <= a1) return alert('The clock-off time must be after the clock-on time.');
     const { error } = await sb.from('driver_shifts').update({ started_at: a1, ended_at: b1, break_minutes: Math.max(0, Math.min(600, parseInt(br, 10) || 0)), edited_by: await who() }).eq('id', x.id);
     if (error) return alert(friendlyError(error)); toast('Shift updated'); renderDriverPay(host);
   });
@@ -1091,7 +1107,7 @@ async function renderDriverPay(host) {
     if (error) return alert(friendlyError(error)); toast('Trip times updated'); renderDriverPay(host);
   });
   const csv = $('#pay-csv'); if (csv) csv.onclick = () => {
-    const lines = [['Date', 'Shift', 'Shift hours', 'Unpaid break (min)', 'Delivery hours', 'Warehouse hours', 'Deliveries', 'Failed deliveries', 'Warehouse pay', 'Delivery pay', 'Total', 'Check'], ...csvRows];
+    const lines = [['Date', 'Shift', 'Shift hours', 'Unpaid break (min)', 'Delivery hours', 'Warehouse hours', 'Deliveries', 'Failed deliveries', 'Warehouse pay', 'Delivery pay', 'Total', 'Things to check'], ...csvRows];
     lines.push(['Week total', '', hrs(totals.shift), totals.brk, hrs(totals.trip), hrs(totals.wh), totals.del, totals.fail, rateSet ? totals.whPay.toFixed(2) : '', rateSet ? totals.delPay.toFixed(2) : '', rateSet ? (totals.whPay + totals.delPay).toFixed(2) : '', '']);
     const blob = new Blob([lines.map((r) => r.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\n')], { type: 'text/csv' });
     const a2 = document.createElement('a'); a2.href = URL.createObjectURL(blob); a2.download = `driver-pay-${payWeek}.csv`; a2.click();
@@ -1167,7 +1183,7 @@ async function aiPost() {
     const s = await Auth.session();
     const r = await fetch('/api/office/assistant', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + s.access_token }, body: JSON.stringify({ messages: aiMessages }) });
     const d = await r.json().catch(() => ({}));
-    if (!r.ok) { aiLog.push({ who: 'bot', text: '⚠ ' + (d.error || 'Something went wrong.') }); aiMessages = aiMessages.slice(0, aiMessages.length); return; }
+    if (!r.ok) { aiLog.push({ who: 'bot', text: '⚠ ' + (d.error || 'Something went wrong.') }); if (aiMessages.length && aiMessages[aiMessages.length - 1].role === 'user') aiMessages = aiMessages.slice(0, -1); return; } // drop the failed turn so the next message still works
     aiMessages = d.messages;
     if (d.reply) aiLog.push({ who: 'bot', text: d.reply });
     if (d.pending) {
@@ -1204,6 +1220,9 @@ async function aiRun(p) {
     case 'propose_promotion': {
       const steps = (a.steps || []).filter((t) => t.min >= 1 && t.percent >= 1 && t.percent <= 90).sort((x, y) => x.min - y.min);
       if (a.steps && a.steps.length && steps.length !== a.steps.length) throw new Error('One of the steps isn’t valid (quantity 1+, 1–90% off).');
+      if (!steps.length && !(Number(a.percent) >= 1 && Number(a.percent) <= 90)) throw new Error('The discount must be between 1% and 90%.');
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(a.starts_on || '')) throw new Error('The promotion needs a start date.');
+      if (a.ends_on && a.ends_on < a.starts_on) throw new Error('The end date is before the start date.');
       const row = { name: a.name, percent: steps.length ? Math.max(...steps.map((t) => t.percent)) : a.percent, scope: a.scope, starts_on: a.starts_on, ends_on: a.ends_on || null,
         handles: a.scope === 'products' ? a.handles : [], categories: a.scope === 'categories' ? a.categories : [],
         qty_tiers: steps.length ? steps : null, unit_label: steps.length ? (a.unit || 'items') : null };
@@ -1443,7 +1462,7 @@ function renderSettings(myobReturn) {
     msg.textContent = 'Uploading…';
     const ext = (f.name.match(/\.(png|webp|jpe?g)$/i) || ['', 'png'])[1].toLowerCase();
     const { error } = await sb.storage.from('gallery').upload(`site/logo-${Date.now()}.${ext}`, f, { contentType: f.type || 'image/png' });
-    msg.textContent = error ? friendlyError(error) : `✅ Uploaded ${f.name} — tell Claude it’s there.`;
+    msg.textContent = error ? friendlyError(error) : `✅ Uploaded ${f.name} — let whoever looks after the website know it’s there.`;
   };
 }
 
@@ -1629,7 +1648,7 @@ function printQuote(q) {
   const subtotal = Math.round(rows.reduce((s, r) => s + r.amountEx, 0) * 100) / 100;
   const gst = Math.round((totalInc - subtotal) * 100) / 100;
   const valid = new Date(Date.now() + 30 * 864e5);
-  const ref = 'Q' + new Date().toISOString().slice(2, 10).replace(/-/g, '') + '-' + String(Math.floor(Math.random() * 900) + 100);
+  const ref = 'Q' + sydToday().slice(2).replace(/-/g, '') + '-' + String(Math.floor(Math.random() * 900) + 100);
   document.getElementById('print-area').innerHTML = `<div class="packing">
     <div class="pk-head">
       <div style="display:flex;gap:14px;align-items:center"><img src="/img/logo.png" alt="" style="height:64px">
@@ -1943,10 +1962,14 @@ async function openNewOrder(prefill = {}) {
     if (!lines.length) { msg.textContent = 'Add at least one item.'; return; }
     const payment = bg.querySelector('[name=no-pay]:checked').value;
     if (lines.some((l) => !l.variantId && !String(l.description).trim())) { msg.textContent = 'Give each custom line a description.'; return; }
+    const noPrice = lines.filter((l) => l.price === '' || l.price == null || !(Number(l.price) >= 0));
+    if (noPrice.length) { msg.textContent = `Enter a price for: ${noPrice.map((l) => String(l.description).trim() || 'custom line').join(', ')} (type 0 if it really is free).`; return; }
     if (editing) return saveEdit(msg, btn);
     if (payment === 'paid' && !$('#no-method').value) { msg.textContent = 'Choose how the customer paid (card, cash or bank transfer).'; return; }
     if (payment === 'link' && !$('#no-email').value.trim()) { msg.textContent = 'Enter the customer’s email to send them a payment link.'; return; }
-    await checkDupes();
+    if (btn.disabled) return; // already creating (double click)
+    btn.disabled = true;
+    try { await checkDupes(); } finally { btn.disabled = false; }
     const recent = dupes.orders.filter((o) => Date.now() / 1000 - o.created < 14 * 86400 && !prefill.settles);
     if (recent.length && !confirm(`This customer already has ${recent.map((o) => `#${o.reference} (${daysAgo(o.created * 1000)}, ${money(o.total)})`).join(' and ')}.\n\nCreate a NEW, separate order anyway?\n\nIf they’re changing or adding to that order, press Cancel and use Edit on the order desk instead.`)) return;
     btn.disabled = true; btn.textContent = 'Creating…';
@@ -1999,7 +2022,11 @@ async function openNewOrder(prefill = {}) {
         const out = await res.json();
         if (!res.ok) throw new Error(out.error || 'Could not save the changes');
         const old = statusById[o.id] || {};
-        await saveStatus(out.id, { status: old.status || 'new', delivery_date: date || old.delivery_date || null, staff_note: old.staff_note || null });
+        // Carry the booking over to the new order number (time slot, MYOB link, printed, "not a double").
+        const moved = !!date && date !== (old.delivery_date || null);
+        const keep = {}; for (const k of ['delivery_window_start', 'delivery_window_end', 'notice_sent_at', 'myob_entered_at', 'myob_ref', 'printed_at', 'dup_ok', 'packed_at', 'packed_items', 'packed_by', 'packing_note']) if (old[k] != null) keep[k] = old[k];
+        if (moved) { keep.delivery_window_start = null; keep.delivery_window_end = null; keep.notice_sent_at = null; }
+        await saveStatus(out.id, { ...keep, status: old.status || 'new', delivery_date: date || old.delivery_date || null, staff_note: old.staff_note || null });
         html = `<h2 style="margin-top:0">Order updated ✅</h2><p>New order number <strong>#${esc(out.reference)}</strong> (replaces #${esc(o.reference)}). Total <strong>${money(out.total)}</strong>${Math.abs(out.total - out.oldTotal) >= 0.01 ? ` (was ${money(out.oldTotal)})` : ''}.</p>
           ${out.payUrl ? '<p>The customer has been emailed the updated payment link.</p>' : ''}`;
       } else {
@@ -2010,7 +2037,7 @@ async function openNewOrder(prefill = {}) {
         const { error } = await sb.from('order_edits').upsert({ order_id: o.id, items, fulfilment, address: fulfilment === 'delivery' ? fullAddress() : '',
           notes: $('#no-notes').value.trim(), total, paid_total: paidTotal, settled: false, updated_at: new Date().toISOString() });
         if (error) throw error;
-        if (date !== (ddate(o) || null)) await saveStatus(o.id, { delivery_date: date });
+        if (date !== (ddate(o) || null)) await saveStatus(o.id, { delivery_date: date, delivery_window_start: null, delivery_window_end: null, notice_sent_at: null });
         const bal = round2(total - paidTotal);
         html = `<h2 style="margin-top:0">Order #${esc(o.reference)} updated ✅</h2><p>New total <strong>${money(total)}</strong>${o.paid ? ` · paid ${money(paidTotal)}` : ''}.</p>
           ${bal >= 0.01 && o.paid ? `<div class="alert">The customer owes <strong>${money(bal)}</strong>. Charge it now, or it will show on the packing slip to collect.<p style="margin:10px 0 0"><button class="btn" id="no-charge">Charge ${money(bal)} (new order)</button></p></div>` : ''}

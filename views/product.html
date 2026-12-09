@@ -50,7 +50,7 @@ getCatalog().then((cat) => {
       <div id="stock" style="margin:6px 0 4px"></div>
       <div class="muted" id="sku"></div>
       <div id="opts">${p.options.map((name, i) => `<div class="opt"><label>${esc(name)}: <span id="sel-${i}"></span></label><div class="vals" data-i="${i}">
-        ${[...new Set(p.variants.map((v) => v.options[i]))].map((val) => `<button type="button" data-val="${esc(val)}">${esc(val)}</button>`).join('')}
+        ${sizeSort([...new Set(p.variants.map((v) => v.options[i]))]).map((val) => `<button type="button" data-val="${esc(val)}">${esc(val)}</button>`).join('')}
       </div></div>`).join('')}</div>
       <div class="buy">
         <div class="qty"><button type="button" id="minus">−</button><input id="qty" type="number" min="1" value="1" aria-label="Quantity"><button type="button" id="plus">+</button></div>
@@ -58,7 +58,7 @@ getCatalog().then((cat) => {
       </div>
       ${GUIDES[p.handle] ? `<p><a class="btn ghost" href="${GUIDES[p.handle]}">📘 View installation guide</a></p>` : ''}
       ${(p.alsoNeed || []).length ? `<div class="also-need"><h3>You may also need</h3>${p.alsoNeed.map((h) => cat.byHandle[h]).filter(Boolean).map((x) =>
-        `<a href="/product?handle=${encodeURIComponent(x.handle)}"><img src="${esc(x.images[0] || '/img/logo.png')}" alt="" loading="lazy"><span>${esc(x.title)}</span><span class="muted">${priceInfo(x).onRequest ? 'Price on request' : (priceInfo(x).from ? 'from ' : '') + money(priceInfo(x).min)}</span></a>`).join('')}</div>` : ''}
+        `<a href="/product?handle=${encodeURIComponent(x.handle)}"><img src="${esc(thumb(x.images[0]) || '/img/logo.png')}" alt="" loading="lazy"><span>${esc(x.title)}</span><span class="muted">${priceInfo(x).onRequest ? 'Price on request' : (priceInfo(x).from ? 'from ' : '') + money(priceInfo(x).min)}</span></a>`).join('')}</div>` : ''}
       <div class="info-box">Need a large quantity, custom lengths or installation? Call <a href="tel:1300242799">1300 242 799</a> or <a href="/contact#quote">request a quote</a>. Pick up from our Auburn store or have it delivered (<a href="/policies#delivery">delivery fees</a>).</div>
       <p class="muted" style="font-size:13px;margin-top:10px">${p.handle === 'insulated-eps-panel' ? '<strong>Please order carefully: EPS roof panels can’t be returned.</strong> ' : ''}Returns within 7 days, unused and in original packaging with your receipt. Cut-to-size and custom items can’t be returned. <a href="/policies#returns">Returns policy</a></p>
     </div>
@@ -118,7 +118,7 @@ getCatalog().then((cat) => {
 
   // Description is sanitised to simple formatting tags by the import script.
   // Description, then a factual list of every option the product comes in (straight from the catalogue).
-  const optionRows = p.options.map((name, i) => [name, [...new Set(p.variants.map((v) => v.options[i]).filter(Boolean))]]).filter(([, vals]) => vals.length);
+  const optionRows = p.options.map((name, i) => [name, sizeSort([...new Set(p.variants.map((v) => v.options[i]).filter(Boolean))])]).filter(([, vals]) => vals.length);
   const optionsHtml = p.variants.length > 1 && optionRows.length
     ? `<h2>Available options</h2><table class="opt-table">${optionRows.map(([name, vals]) => `<tr><th>${esc(name)}</th><td>${vals.map((v) => `<span class="opt-chip">${esc(v)}</span>`).join(' ')}</td></tr>`).join('')}</table>`
     : '';

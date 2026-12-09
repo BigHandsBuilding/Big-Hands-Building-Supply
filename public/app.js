@@ -223,17 +223,26 @@ document.addEventListener('DOMContentLoaded', renderChrome);
 // Opening hours as a small table (contact page, policies).
 const hoursHtml = () => `<table class="hours">${SITE.hours.map(([d, h]) => `<tr><td>${d}</td><td>${h}</td></tr>`).join('')}</table>`;
 
+// Sizes in order (3m, 3.5m, 4.2m … 8m; 50mm before 75mm). Leaves the list alone unless every value starts with a number.
+function sizeSort(vals) {
+  const num = (v) => { const m = String(v).trim().match(/^(\d+(?:\.\d+)?)/); return m ? +m[1] : NaN; };
+  return vals.every((v) => !isNaN(num(v))) ? [...vals].sort((a, b) => num(a) - num(b)) : vals;
+}
+
 /* ---------- Product search ---------- */
 // Word-by-word search that understands common trade spellings (colourbond, trimdek, alum, pc, galv…).
 // Every word must match somewhere (title, options, description or category); title matches rank first.
 // If nothing matches every word, the closest matches are returned instead (exact: false).
 const SEARCH_SYN = {
-  colourbond: ['colorbond'], colorbond: ['colorbond'], trimdek: ['trimdeck'], trimdeck: ['trimdeck'], corro: ['corrugated'], corrugate: ['corrugated'],
+  colourbond: ['colorbond', 'colourbond'], colorbond: ['colorbond', 'colourbond'], trimdek: ['trimdeck'], trimdeck: ['trimdeck'], corro: ['corrugated'], corrugate: ['corrugated'],
   alum: ['aluminium'], ali: ['aluminium'], aluminum: ['aluminium'], poly: ['polycarbonate'], polycarb: ['polycarbonate'], pc: ['polycarbonate'],
   multiwall: ['twinwall'], twin: ['twinwall'], galv: ['galvanised', 'galvanized'], galvanised: ['galvanised', 'galvanized'], galvanized: ['galvanised', 'galvanized'],
   gazebo: ['gazebo', 'gazabo'], silicon: ['silicone'], gray: ['grey'], color: ['colour', 'color'], colour: ['colour', 'color'], sandwich: ['insulated'],
   downpipe: ['downpipe', 'down pipe'], guttering: ['gutter'], louvre: ['louver', 'slat'], louver: ['slat'], fencing: ['fence'], insulation: ['insulated'],
   wpc: ['wpc', 'composite'], composite: ['composite'], coolroom: ['cool room', 'coolroom'], screws: ['screw'],
+  // What the job is called → what we sell for it.
+  fence: ['fenc'], screen: ['slat', 'fenc'], tek: ['screw'], patio: ['roof panel', 'roofing sheet'], pergola: ['roof panel', 'roofing sheet', 'beam', 'post'],
+  verandah: ['roof panel', 'roofing sheet'], veranda: ['roof panel', 'roofing sheet'], skylight: ['polycarbonate roofing', 'twinwall roofing'], deck: ['deck'],
 };
 function searchProducts(products, query) {
   const words = String(query).toLowerCase().replace(/[^a-z0-9.\s]+/g, ' ').split(/\s+/).filter((w) => w.length > 1 || /\d/.test(w));

@@ -17,7 +17,7 @@
     <div class="chips" id="chips"></div>
     <div class="toolbar">
       <span class="muted" id="count"></span>
-      <select id="sort">
+      <select id="sort" aria-label="Sort products">
         <option value="">Sort: Featured</option>
         <option value="az">Name: A–Z</option>
         <option value="asc">Price: low to high</option>
@@ -54,6 +54,9 @@ getCatalog().then((cat) => {
   function render() {
     let list = [...base];
     const pmin = (p) => priceInfo(p).min ?? Infinity;
+    // Featured: main products first, add-on accessories after them (search results keep their best-match order).
+    const extra = (p) => /accessor|end cap|bracket|screw|rivet/i.test(p.title) ? 1 : 0;
+    if (!sortEl.value && !q && handle !== 'accessories') list = list.map((p, i) => [p, i]).sort((a, b) => extra(a[0]) - extra(b[0]) || a[1] - b[1]).map((x) => x[0]);
     if (sortEl.value === 'az') list.sort((a, b) => a.title.localeCompare(b.title));
     if (sortEl.value === 'asc') list.sort((a, b) => pmin(a) - pmin(b));
     if (sortEl.value === 'desc') list.sort((a, b) => (pmin(b) === Infinity ? -1 : pmin(b)) - (pmin(a) === Infinity ? -1 : pmin(a)));

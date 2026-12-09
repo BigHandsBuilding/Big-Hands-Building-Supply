@@ -33,7 +33,7 @@ function renderLogin(el, { title = 'Log in to your account', intro = '', onDone 
     <div class="contact-card" style="max-width:520px;margin:0 auto">
       <h2 style="margin-top:0" id="auth-title">${esc(title)}</h2>
       ${intro ? `<p class="muted">${intro}</p>` : ''}
-      <div class="chips" role="tablist">
+      <div class="chips">
         <a href="#" class="chip active" data-mode="login">Log in</a>
         <a href="#" class="chip" data-mode="signup">Create account</a>
         <a href="#" class="chip" data-mode="reset">Forgot password</a>
