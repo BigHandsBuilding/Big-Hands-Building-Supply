@@ -795,7 +795,7 @@ async function renderDeliveries() {
           <div class="full"><label>Street address <span class="muted">(calendar says: ${esc(x.cal.location || x.cal.suburb || '—')})</span></label><input name="address" maxlength="300" value="${esc(x.cal.address || '')}" placeholder="e.g. 10 Smith St, ${esc(x.cal.suburb || 'Suburb')} NSW 2000"></div>
           <div class="full"><label>Notes for the driver</label><input name="notes" maxlength="500" value="${esc(x.cal.notes || '')}"></div>
           <div class="full"><label>Packing list <span class="muted">(one per line, e.g. “6 x Twinwall sheet 3.6m opal” — the customer ticks these off when signing)</span></label><textarea name="items" rows="3">${esc(itemsToText(x.cal.items))}</textarea></div>
-          <div class="full"><button class="btn">Save</button>${x.example ? ` <button type="button" class="remove" data-del-ex="${esc(x.eventId)}">Delete this example</button>` : ''}
+          <div class="full"><button class="btn">Save</button> <button type="button" class="btn ghost" data-myobfill="${esc((String(x.reference).match(/\d{4,}/) || [''])[0])}">⬇ Fill from MYOB invoice</button>${x.example ? ` <button type="button" class="remove" data-del-ex="${esc(x.eventId)}">Delete this example</button>` : ''}
             <span class="muted">The time is changed in the Outlook calendar (copied here every hour).</span></div>
         </form>` : ''}
     </div>`;
@@ -875,6 +875,19 @@ async function renderDeliveries() {
     } else ({ error } = await sb.from('calendar_deliveries').update(patch).eq('event_id', f.dataset.cal));
     if (error) return alert(friendlyError(error));
     toast('Saved — the driver’s app shows it now'); reload();
+  });
+  // Fill the booking form from the MYOB invoice (only empty boxes; the office checks, then presses Save).
+  tab.querySelectorAll('[data-myobfill]').forEach((b) => b.onclick = async () => {
+    const f = b.closest('form'), num = b.dataset.myobfill || prompt('MYOB invoice number?'); if (!num) return;
+    b.disabled = true; const was = b.textContent; b.textContent = 'Looking up…';
+    try {
+      const s = await Auth.session();
+      const r = await fetch('/api/office/myob/invoice?number=' + encodeURIComponent(num), { headers: { Authorization: 'Bearer ' + s.access_token } });
+      const d = await r.json(); if (!r.ok) throw new Error(d.error || 'MYOB lookup failed');
+      const put = (n, v) => { if (v && !f.elements[n].value.trim()) { f.elements[n].value = v; f.elements[n].style.background = '#eef8ee'; } };
+      put('customer_name', d.customer); put('phone', d.phone); put('address', d.address); put('items', itemsToText(d.items));
+      toast(`Filled from MYOB invoice ${d.number} — check it, then Save`);
+    } catch (e) { alert(friendlyError(e)); } finally { b.disabled = false; b.textContent = was; }
   });
   tab.querySelectorAll('[data-del-ex]').forEach((b) => b.onclick = async () => {
     if (!confirm('Delete this example delivery?')) return;

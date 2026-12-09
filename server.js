@@ -737,6 +737,40 @@ app.post('/api/office/myob/disconnect', async (req, res) => {
 });
 
 // Quick check that the connection works: company name, a few items with stock on hand, customer count.
+// Delivery details from a MYOB invoice: customer, on-site phone, ship-to address and the packing list.
+// Used by "Fill from MYOB" on calendar bookings (Deliveries tab) — read-only in MYOB.
+const AU_PHONE = /(?:\+?61\s?|0)[2-478](?:[\s-]?\d){8}/;
+const fmtPhone = (t) => { const d = String(t).replace(/\D/g, '').replace(/^61/, '0'); return /^04/.test(d) ? `${d.slice(0, 4)} ${d.slice(4, 7)} ${d.slice(7)}` : `${d.slice(0, 2)} ${d.slice(2, 6)} ${d.slice(6)}`; };
+const SKIP_LINE = /\b(deliver(y|ies)|freight|crane|surcharge|discount|rounding|transport)\b/i;
+async function myobInvoiceDetails(s, number) {
+  const n = String(number).replace(/\D/g, '');
+  if (!n) { const e = new Error('Enter an invoice number.'); e.status = 400; throw e; }
+  const num = n.padStart(8, '0');
+  const list = await myob.call(s.token, s.businessId, `Sale/Invoice?$filter=${encodeURIComponent(`Number eq '${num}'`)}&$top=1`);
+  const head = (list.Items || [])[0];
+  if (!head) { const e = new Error(`Invoice ${num} isn’t in MYOB.`); e.status = 404; throw e; }
+  const type = head.InvoiceType || 'Item';
+  const inv = await myob.call(s.token, s.businessId, `Sale/Invoice/${encodeURIComponent(type)}/${encodeURIComponent(head.UID)}`);
+  const rawName = String((inv.Customer && inv.Customer.Name) || head.Customer?.Name || '').trim();
+  const memo = [inv.Comment, inv.JournalMemo, inv.ShipToAddress].filter(Boolean).join(' ');
+  const phoneHit = (memo.match(AU_PHONE) || rawName.match(AU_PHONE) || [])[0];
+  const name = rawName.replace(AU_PHONE, '').replace(/[\s\-–,]+$/, '').trim();
+  const contact = (String(inv.Comment || '').match(/^\s*([A-Za-z][A-Za-z .'-]{1,30}?)\s*(?=(?:\+?61|0)[2-478])/) || [])[1];
+  const lines = (inv.Lines || []).filter((l) => (l.Type || 'Transaction') === 'Transaction');
+  const items = lines.map((l) => ({ quantity: Number(l.ShipQuantity ?? l.UnitCount ?? 1) || 1, description: String(l.Description || (l.Item && l.Item.Name) || '').replace(/\s+/g, ' ').trim().slice(0, 200) }))
+    .filter((i) => i.description && !SKIP_LINE.test(i.description));
+  const ship = String(inv.ShipToAddress || '').split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+  // Ship-to usually starts with the customer's name; keep the lines that look like an address.
+  const addrLines = ship.filter((x, i) => !(i === 0 && ship.length > 1 && !/\d/.test(x)) && !AU_PHONE.test(x));
+  return { number: num, customer: contact ? `${name} (${contact.trim()})` : name, phone: phoneHit ? fmtPhone(phoneHit) : '', address: addrLines.join(', '), items, notes: String(inv.Comment || '').slice(0, 300) };
+}
+app.get('/api/office/myob/invoice', async (req, res) => {
+  if (!(await officeGuard(req, res))) return;
+  try { res.json(await myobInvoiceDetails(await myobSession(req), req.query.number)); } catch (err) {
+    console.error('myob invoice error:', err.message);
+    res.status([400, 404, 409].includes(err.status) ? err.status : 502).json({ error: err.message });
+  }
+});
 app.get('/api/office/myob/test', async (req, res) => {
   if (!(await officeGuard(req, res))) return;
   try {
