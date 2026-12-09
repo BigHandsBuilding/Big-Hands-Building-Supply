@@ -148,30 +148,52 @@
   <p style="text-align:center;margin-top:28px"><a class="btn ghost" href="/shop">View all products</a></p>
 </div></section>
 
+<section class="soft"><div class="wrap">
+  <div class="section-title"><h2>Why tradies choose Big Hands</h2></div>
+  <div class="why-grid">
+    <div class="why-card"><div class="why-ico"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h11v9H3z"/><path d="M14 9h4l3 3v3h-7"/><circle cx="7" cy="17.5" r="1.8"/><circle cx="17.5" cy="17.5" r="1.8"/></svg></div><h3><a href="/policies">Delivered to site</a></h3><p>Our own truck across Sydney, booked into a 2-hour window so you’re not waiting around.</p></div>
+    <div class="why-card"><div class="why-ico"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10l1.5-5h15L21 10"/><path d="M4 10v10h16V10"/><path d="M9 20v-6h6v6"/><path d="M3 10c0 1.4 1.3 2.5 3 2.5S9 11.4 9 10c0 1.4 1.3 2.5 3 2.5s3-1.1 3-2.5c0 1.4 1.3 2.5 3 2.5s3-1.1 3-2.5"/></svg></div><h3><a href="/contact">Pick up in Auburn</a></h3><p>Come by the yard on Hampstead Road, opposite Harvey Norman. Open six days.</p></div>
+    <div class="why-card"><div class="why-ico"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5z"/><path d="M4 20.5A2.5 2.5 0 0 0 6.5 23H20v-5"/><path d="M9 8h7M9 11h5"/></svg></div><h3><a href="/installation-guides">Step-by-step guides</a></h3><p>Free installation guides for panels, roofing and more, so the job goes right the first time.</p></div>
+    <div class="why-card"><div class="why-ico"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="5" width="19" height="14" rx="2"/><path d="M2.5 10h19"/><path d="M6.5 15h4"/></svg></div><h3><a href="/shop">Easy to order</a></h3><p>Order online with secure card payment, or call and pay at the counter.</p></div>
+  </div>
+</div></section>
+
 <section id="home-projects" hidden><div class="wrap">
   <div class="section-title"><h2>Recent projects</h2></div>
-  <div class="gallery-grid" id="home-pjs"></div>
+  <div class="pj-mosaic" id="home-pjs"></div>
   <p style="text-align:center;margin-top:18px"><a class="btn ghost" href="/projects">See all projects →</a></p>
 </div></section>
 <script>
 // Real jobs built with Big Hands materials (from the Projects page).
 (async () => {
   try {
-    const r = await fetch('https://aynhkquiqziiyzpadqme.supabase.co/rest/v1/gallery_photos?select=path,caption,category&published=eq.true&order=sort.asc&limit=4',
+    const r = await fetch('https://aynhkquiqziiyzpadqme.supabase.co/rest/v1/gallery_photos?select=path,caption,category&published=eq.true&order=sort.asc&limit=5',
       { headers: { apikey: 'sb_publishable__WDdYGSR175rQKCWMEkbsQ_20hH5azp' } });
     const list = r.ok ? await r.json() : [];
     if (!list.length) return;
     const url = (path) => path.startsWith('/') ? path : 'https://aynhkquiqziiyzpadqme.supabase.co/storage/v1/object/public/gallery/' + path.split('/').map(encodeURIComponent).join('/');
-    document.getElementById('home-pjs').innerHTML = list.map((x) => `<figure><a href="/projects?cat=${encodeURIComponent(x.category)}"><img src="${esc(url(x.path))}" alt="${esc(x.caption || x.category)}" loading="lazy"></a><figcaption>${esc(x.caption || x.category)}</figcaption></figure>`).join('');
+    document.getElementById('home-pjs').innerHTML = list.map((x) => `<a href="/projects?cat=${encodeURIComponent(x.category)}"><img src="${esc(url(x.path))}" alt="${esc(x.caption || x.category)}" loading="lazy"><span>${esc(x.caption || x.category)}</span></a>`).join('');
     document.getElementById('home-projects').hidden = false;
   } catch { /* optional extra */ }
 })();
 </script>
-<section class="cta"><div class="wrap">
-  <h2>We Can Help!</h2>
-  <p>A tradie or looking to DIY? Talk to our team about your next project.</p>
-  <a class="btn" href="tel:1300242799">Call: 1300 242 799</a> <a class="btn light" href="/contact#quote">Request a quote</a>
+<section class="cta cta-photo"><div class="wrap">
+  <div>
+    <h2>We Can Help!</h2>
+    <p>A tradie or looking to DIY? Talk to our team about your next project — we’ll help you work out what you need.</p>
+    <a class="btn" href="tel:1300242799">Call: 1300 242 799</a><a class="btn light" href="/contact#quote">Request a quote</a>
+  </div>
+  <div class="visit-card">
+    <h3>Visit the yard</h3>
+    <div class="vc-status" id="vc-status"><span class="dot"></span><span></span></div>
+    <dl><dt>Where</dt><dd>60-68 Hampstead Road, Auburn<br><span style="opacity:.8">Opposite the Harvey Norman flagship store</span></dd>
+      <dt>Mon–Fri</dt><dd>7:00am – 4:30pm</dd><dt>Saturday</dt><dd>7:30am – 1:30pm</dd></dl>
+    <a class="dir" href="https://www.google.com/maps/dir/?api=1&destination=60-68%20Hampstead%20Road%2C%20Auburn%2C%20NSW%202144" target="_blank" rel="noopener">Get directions →</a>
+  </div>
 </div></section>
+<script>
+(() => { const s = openStatus(), el = document.getElementById('vc-status'); el.classList.toggle('is-open', s.open); el.lastChild.textContent = s.text; })();
+</script>
 
 <script>
 // Photo shown on each category tile (falls back to the first product's photo).

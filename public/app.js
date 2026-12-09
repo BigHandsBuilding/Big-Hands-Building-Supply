@@ -7,7 +7,26 @@ const SITE = {
   addressNote: 'Opposite the Harvey Norman flagship store',
   hours: [['Monday – Friday', '7:00am – 4:30pm'], ['Saturday', '7:30am – 1:30pm'], ['Sunday', 'Closed'], ['Public holidays', 'Closed']],
   notice: 'We will be closed from 25 December 2026 and will reopen on 11 January 2027.', // set to '' to hide
+  closed: ['2026-12-25', '2027-01-10'], // first and last day of the holiday closure (for the "Open now" badge)
 };
+// "Open now · until 4:30pm" / "Closed · opens Monday 7am", in Sydney time, from the trading hours above.
+function openStatus(now = new Date()) {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-AU', { timeZone: 'Australia/Sydney', weekday: 'short', hour: 'numeric', minute: 'numeric', hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit' })
+    .formatToParts(now).map((x) => [x.type, x.value]));
+  const day = `${parts.year}-${parts.month}-${parts.day}`, min = +parts.hour * 60 + +parts.minute;
+  const W = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'], dow = W.indexOf(parts.weekday);
+  const hrs = (d) => d === 0 ? null : d === 6 ? [450, 810] : [420, 990];
+  const t = (m) => { const h = Math.floor(m / 60), mm = m % 60; return `${h % 12 || 12}${mm ? ':' + String(mm).padStart(2, '0') : ''}${h < 12 ? 'am' : 'pm'}`; };
+  if (SITE.closed && day >= SITE.closed[0] && day <= SITE.closed[1]) {
+    const back = new Date(SITE.closed[1] + 'T12:00:00Z'); back.setUTCDate(back.getUTCDate() + 1);
+    return { open: false, text: `Closed for the holidays · back ${back.toLocaleDateString('en-AU', { day: 'numeric', month: 'long', timeZone: 'UTC' })}` };
+  }
+  const h = hrs(dow);
+  if (h && min >= h[0] && min < h[1]) return { open: true, text: `Open now · until ${t(h[1])}` };
+  if (h && min < h[0]) return { open: false, text: `Closed · opens today ${t(h[0])}` };
+  for (let i = 1; i <= 7; i++) { const d = (dow + i) % 7, x = hrs(d); if (x) return { open: false, text: `Closed · opens ${i === 1 ? 'tomorrow' : ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][d]} ${t(x[0])}` }; }
+  return { open: false, text: 'Closed' };
+}
 
 const money = (n) => n.toLocaleString('en-AU', { style: 'currency', currency: 'AUD' });
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -173,13 +192,15 @@ async function renderChrome() {
   const footer = `
     <footer class="site"><div class="wrap">
       <div class="cols">
-        <div><img class="foot-logo" src="/img/logo.png" alt=""><p>${esc(SITE.addressNote.replace('Opposite', 'We are conveniently located in Auburn, just opposite'))}.</p></div>
+        <div><img class="foot-logo" src="/img/logo.png" alt=""><p>${esc(SITE.addressNote.replace('Opposite', 'We are conveniently located in Auburn, just opposite'))}.</p>
+          <p class="foot-status ${openStatus().open ? 'is-open' : ''}"><span class="dot"></span>${esc(openStatus().text)}</p>
+          <a class="foot-dir" href="https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(SITE.address)}" target="_blank" rel="noopener">${icon(ICONS.pin, 16)} Get directions →</a></div>
         <div><h4>Quick Links</h4><a href="/">Home</a><a href="/about">About Us</a><a href="/shop">Shop</a><a href="/installation-guides">Installation Guides</a><a href="/projects">Projects</a><a href="/contact">Contact Us</a><a href="/contact#quote">Get a Quote</a><a href="/post-job">Find an installer</a><a href="/tradie">Tradie login</a><a href="/connection-terms">Installer connection terms</a><a href="/policies">Delivery &amp; returns</a></div>
         <div><h4>Products</h4><div id="foot-cats"></div></div>
         <div class="foot-contact"><h4>Contact Info</h4><p>${icon(ICONS.pin, 18)}<span>${esc(SITE.address)}</span></p><a href="mailto:${SITE.email}">${icon(ICONS.mail, 18)}<span>${SITE.email}</span></a><a href="tel:${SITE.phone.replace(/\s/g, '')}">${icon(ICONS.phone, 18)}<span>${SITE.phone}</span></a><p>${icon(ICONS.clock, 18)}<span>${SITE.hours.map(([d, h]) => `${d}: ${h}`).join('<br>')}</span></p></div>
       </div>
       <div class="copy"><span>© ${new Date().getFullYear()} Big Hands Building Supply Australia Pty Ltd · ABN 36 617 480 396. All prices in AUD and include GST.</span><span>Secure payments by Stripe</span></div>
-    </div></footer>`;
+    </div><button type="button" class="to-top" aria-label="Back to top" onclick="scrollTo({top:0,behavior:'smooth'})">↑</button></footer>`;
   document.body.insertAdjacentHTML('afterbegin', header);
   document.body.insertAdjacentHTML('beforeend', footer);
   renderCartCount();
