@@ -160,7 +160,9 @@ async function checkout() {
   const btn = document.getElementById('checkout');
   btn.disabled = true; btn.textContent = 'Redirecting to payment…';
   try {
-    const res = await fetch('/api/checkout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(orderBody()) });
+    // Logged-in customers: send their login so the order is filed under their account email ("My orders").
+    let auth = {}; try { const k = Object.keys(localStorage).find((x) => /^sb-.*-auth-token$/.test(x)); const t = k && JSON.parse(localStorage.getItem(k)).access_token; if (t) auth = { Authorization: 'Bearer ' + t }; } catch {}
+    const res = await fetch('/api/checkout', { method: 'POST', headers: { 'Content-Type': 'application/json', ...auth }, body: JSON.stringify(orderBody()) });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Checkout failed');
     location.href = data.url;

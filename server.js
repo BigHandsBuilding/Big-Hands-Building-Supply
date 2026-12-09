@@ -192,9 +192,12 @@ app.post('/api/checkout', async (req, res) => {
     };
   });
 
+  // A logged-in customer's order uses their account email, so it always shows in "My orders".
+  const user = req.headers.authorization ? await currentUser(req).catch(() => null) : null;
   try {
     const session = await stripe.checkout.sessions.create({
       mode: 'payment',
+      ...(user ? { customer_email: user.email.toLowerCase() } : {}),
       line_items,
       phone_number_collection: { enabled: true },
       ...(d.fulfilment === 'delivery' ? { shipping_address_collection: { allowed_countries: ['AU'] } } : {}),
