@@ -64,6 +64,9 @@ async function render() {
   const canPayOnline = stripeEnabled && !problems.length && (fulfilment === 'pickup' || deliveryKnown);
   const canInPerson = stripeEnabled && !problems.length && (fulfilment === 'pickup' || !!quote);
 
+  // Keep what the customer has typed (and the open form) when the cart redraws, e.g. after a quantity change.
+  const kept = {}; el.querySelectorAll('#inperson-form [name]').forEach((f) => { if (f.value) kept[f.name] = f.value; });
+  const wasOpen = !!(el.querySelector('#inperson') && !el.querySelector('#inperson').hidden);
   el.innerHTML = note + `<div class="cart-layout"><div>
     <table class="cart">
       <tr><th class="hide-sm"></th><th>Product</th><th class="hide-sm">Price</th><th>Qty</th><th>Total</th><th></th></tr>
@@ -147,6 +150,14 @@ async function render() {
   const panel = document.getElementById('inperson');
   document.getElementById('inperson-btn').onclick = () => { panel.hidden = false; panel.scrollIntoView({ behavior: 'smooth' }); document.getElementById('ip-name').focus(); };
   document.getElementById('inperson-form').onsubmit = placeInPersonOrder;
+  for (const [n, v] of Object.entries(kept)) { const f = el.querySelector(`#inperson-form [name="${n}"]`); if (f && n !== 'hp_x9') f.value = v; }
+  if (wasOpen) panel.hidden = false;
+  // Logged-in customers: fill in their details from their account (they can still change them).
+  try {
+    const k = Object.keys(localStorage).find((x) => /^sb-.*-auth-token$/.test(x)), u = k && JSON.parse(localStorage.getItem(k)).user;
+    if (u) { const m = u.user_metadata || {};
+      for (const [id, v] of [['ip-name', m.full_name], ['ip-phone', m.phone], ['ip-email', u.email]]) { const el = document.getElementById(id); if (el && !el.value && v) el.value = v; } }
+  } catch {}
 }
 
 // Coming back from Stripe with the Back button can restore this page as it was ("Redirecting to payment…"); redraw it.
