@@ -101,13 +101,17 @@ async function api(path) {
 async function load(quiet) {
   if (!quiet && !(view === 'run' ? data : packData)) root.innerHTML = 'Loading…';
   await flushQueue();
-  const key = view === 'run' ? 'bh_run_' + date : 'bh_pack';
+  const v = view, dt = date, stale = () => view !== v || date !== dt; // the driver switched screen or day while this loaded
+  const key = v === 'run' ? 'bh_run_' + dt : 'bh_pack';
   try {
-    const d = await api(view === 'run' ? '/api/driver/run?date=' + date : '/api/driver/pack');
-    if (view === 'run') data = d; else packData = d;
+    const d = await api(v === 'run' ? '/api/driver/run?date=' + dt : '/api/driver/pack');
+    writeJSON(key, { at: Date.now(), data: d });
+    if (stale()) return;
+    if (v === 'run') data = d; else packData = d;
     offlineSince = null; writeJSON(key, { at: Date.now(), data: d });
     await loadShift();
   } catch (e) {
+    if (stale()) return;
     const saved = readJSON(key, null);
     if (e.server || !saved) {
       root.innerHTML = `${tabsHtml()}<p class="error">${esc(e.server ? e.message : 'No signal, and this hasn’t been loaded on this phone yet.')}</p><p><button class="btn" id="retry">Try again</button> <button class="btn ghost" onclick="Auth.signOut()">Log out</button></p>`;
@@ -191,7 +195,8 @@ async function sendSignoff(q) {
   const blob = await (await fetch(q.sig)).blob();
   const path = `${new Date(q.at).toLocaleDateString('en-CA', { timeZone: 'Australia/Sydney' })}/sig-${q.id.replace(/[^A-Za-z0-9._:-]/g, '_').slice(0, 100)}-${q.at}.png`;
   const up = await sb.storage.from('deliveries').upload(path, blob, { contentType: 'image/png' });
-  if (up.error) return { error: up.error };
+  // A retry after signal dropped mid-send: the picture is already there, so carry on and record the sign-off.
+  if (up.error && !/exist|duplicate/i.test(up.error.message || '') && String(up.error.statusCode) !== '409') return { error: up.error };
   return sb.rpc('record_signoff', { p_order_id: q.id, p_items: q.items, p_name: q.name, p_note: q.note || null, p_path: path, p_at: new Date(q.at).toISOString() });
 }
 const send = (q) => q.kind === 'signoff' ? sendSignoff(q) : q.kind === 'shift' ? sb.rpc('driver_shift', { p_action: q.action, p_at: new Date(q.at).toISOString() })
@@ -202,10 +207,19 @@ const send = (q) => q.kind === 'signoff' ? sendSignoff(q) : q.kind === 'shift' ?
 let flushing = false;
 async function flushQueue() {
   const q = queue(); if (!q.length || !navigator.onLine || flushing) return;
-  flushing = true; const left = [];
-  for (const item of q) { const { error } = await send(item); if (isNetErr(error)) left.push(item); }
-  writeJSON('bh_driver_queue', left); flushing = false;
-  if (q.length && !left.length) toast('Sent your saved updates to the office');
+  flushing = true; const done = new Set(), failed = [];
+  try {
+    for (const item of q) {
+      let error; try { ({ error } = await send(item)); } catch (e) { error = e; }
+      if (isNetErr(error)) break; // still no signal: keep this and everything after it, in order
+      done.add(JSON.stringify(item)); if (error) failed.push(friendlyError(error));
+    }
+  } finally {
+    // Re-read: taps made while we were sending were added to the queue meanwhile and must stay.
+    writeJSON('bh_driver_queue', queue().filter((x) => !done.has(JSON.stringify(x)))); flushing = false;
+  }
+  if (failed.length) alert(`${failed.length} saved update${failed.length === 1 ? '' : 's'} couldn’t be sent to the office:\n\n${[...new Set(failed)].join('\n')}\n\nPlease let the office know.`);
+  else if (done.size && !queue().length) toast('Sent your saved updates to the office');
 }
 window.addEventListener('online', () => load(true));
 // Send one update now, or keep it on the phone if there's no signal.
@@ -215,9 +229,10 @@ async function update(item, okMsg, reload = true) {
   if (!navigator.onLine) { enqueue(item); applyQueue(); draw(); return toast('No signal — saved on the phone, it will send automatically'); }
   const { error } = await send(item);
   if (isNetErr(error)) { enqueue(item); applyQueue(); draw(); return toast('No signal — saved on the phone, it will send automatically'); }
-  if (error) return alert(friendlyError(error));
+  if (error) { alert(friendlyError(error)); return false; }
   if (okMsg) toast(okMsg);
   if (reload) load(true);
+  return true;
 }
 
 /* ---------- Proof-of-delivery photo (goods at the drop-off spot). Only the office and driver can see it. ---------- */
@@ -306,8 +321,10 @@ function drawSignoff() {
     const o2 = out.getContext('2d'); o2.fillStyle = '#fff'; o2.fillRect(0, 0, out.width, out.height); o2.drawImage(pad, 0, 0, out.width, out.height);
     root.querySelector('#sg-ok').disabled = true;
     signing = null;
-    await update({ kind: 'signoff', id: s.id, items: s.items.map((it, n) => ({ quantity: it.quantity, description: it.description, received: got[n] })), name, note, sig: out.toDataURL('image/png') },
+    const ok = await update({ kind: 'signoff', id: s.id, items: s.items.map((it, n) => ({ quantity: it.quantity, description: it.description, received: got[n] })), name, note, sig: out.toDataURL('image/png') },
       'Signed — thank you! Please hand the phone back to the driver.');
+    // Not saved (e.g. the office already closed this order): stay on the signing screen so nothing is lost.
+    if (ok === false) { signing = s.id; root.querySelector('#sg-ok').disabled = false; err.textContent = 'Not saved — see the message, then try again or press Back.'; return; }
     scrollTo(0, 0);
   };
 }
