@@ -420,7 +420,7 @@ function tripBarHtml() {
 function startGroupBtn(s) {
   if (!s.together || openTrip().length || s.tripPrevStartedAt || s.tripReturnedAt) return '';
   const g = groupOf(s.together.key).filter((x) => !x.delivered && !x.tripReturnedAt);
-  return g.length > 1 ? `<button class="btn" data-start-group="${esc(s.together.key)}">🚚 Start trip — all ${g.length} together</button>` : '';
+  return g.length > 1 ? `<button class="btn" style="flex-basis:100%" data-start-group="${esc(s.together.key)}">🚚 Start trip — ${g.length === 2 ? 'both' : 'all ' + g.length} together</button>` : '';
 }
 function togetherHtml(s) {
   if (!s.together || s.delivered) return '';
