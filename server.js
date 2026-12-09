@@ -172,6 +172,7 @@ app.post('/api/checkout', async (req, res) => {
     return res.status(400).json({ error: 'Delivery to this postcode is priced by our office. Please choose “Order now, pay in person” and we’ll call you with the delivery cost, or call 1300 242 799.' });
   }
   const BASE_URL = baseUrl(req);
+  const hol = holidayNote();
   const line_items = cart.lines.map(({ product, variant, quantity, unit, promo, promoQty }) => {
     const image = product.images[0] && BASE_URL.startsWith('https://') ? [BASE_URL + (variant.image || product.images[0])] : undefined;
     return {
@@ -210,9 +211,9 @@ app.post('/api/checkout', async (req, res) => {
         : { fulfilment: 'pickup' },
       custom_text: {
         ...(d.fulfilment === 'delivery' ? { shipping_address: { message: `Please enter a delivery address in ${d.suburb} ${d.quote.postcode} — the delivery fee was calculated for this postcode.` } } : {}),
-        submit: { message: d.fulfilment === 'delivery'
+        submit: { message: hol + (d.fulfilment === 'delivery'
           ? 'Delivery is booked within 2 business days of payment and we’ll message you the day before. Someone must be on site to help unload; a $100 charge may apply if unloading is delayed over 30 minutes. See bighandsbuildingsupplies.com.au policies.'
-          : 'We’ll let you know when your order is ready to collect from 60-68 Hampstead Road, Auburn. Please collect within 7 days of it being ready.' },
+          : 'We’ll let you know when your order is ready to collect from 60-68 Hampstead Road, Auburn. Please collect within 7 days of it being ready.') },
       },
       success_url: `${BASE_URL}/success?session_id={CHECKOUT_SESSION_ID}`,
       cancel_url: `${BASE_URL}/cart`,
@@ -223,6 +224,15 @@ app.post('/api/checkout', async (req, res) => {
     res.status(500).json({ error: 'Could not start checkout. Please try again or call 1300 242 799.' });
   }
 });
+
+// Holiday closure dates come from SITE.closed in public/app.js (the same setting as the site banner).
+const HOLIDAY = (() => { try { const m = require('fs').readFileSync(path.join(__dirname, 'public/app.js'), 'utf8').match(/closed:\s*\['(\d{4}-\d\d-\d\d)',\s*'(\d{4}-\d\d-\d\d)'\]/); return m ? [m[1], m[2]] : null; } catch { return null; } })();
+function holidayNote() {
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Australia/Sydney' }).format(new Date());
+  if (!HOLIDAY || today < HOLIDAY[0] || today > HOLIDAY[1]) return '';
+  const back = new Date(HOLIDAY[1] + 'T12:00:00Z'); back.setUTCDate(back.getUTCDate() + 1);
+  return `We’re closed for the holidays and back ${back.toLocaleDateString('en-AU', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' })} — we’ll arrange your order when we reopen. `;
+}
 
 // "Pay in person" orders: recorded in Stripe as an unpaid invoice for staff to mark paid at the counter.
 // Needs the Stripe key to have Customers: Write and Invoices: Write permissions.
