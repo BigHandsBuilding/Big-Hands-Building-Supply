@@ -77,7 +77,8 @@ async function renderOrders() {
         <h3>Order ${esc(o.reference)} <span class="status ${esc(o.statusClass)}">${esc(o.status)}</span></h3>
         <div class="meta"><span>${new Date(o.date * 1000).toLocaleDateString('en-AU', { day: 'numeric', month: 'short', year: 'numeric' })}</span><span>${esc(o.payment)}</span><span><strong>${money(o.total)}</strong></span></div>
         ${o.progress ? progressHtml(o.progress) : ''}
-        ${o.payUrl ? `<p style="margin:0 0 10px"><a class="btn" href="${esc(o.payUrl)}" target="_blank" rel="noopener">Pay now ${money(o.total)}</a></p>` : ''}
+        ${o.payUrl ? `<p style="margin:0 0 10px"><a class="btn" href="${esc(o.payUrl)}" target="_blank" rel="noopener">Pay now ${money(o.total)}</a></p>`
+          : o.status === 'Pay in person' ? `<p class="muted" style="margin:0 0 10px">Pay by card or cash at 60-68 Hampstead Road, Auburn (opposite Harvey Norman) — please quote order ${esc(o.reference)}.</p>` : ''}
         <ul style="margin:0;padding-left:20px">${o.items.map((i) => `<li>${i.quantity} × ${esc(i.description)}</li>`).join('')}</ul>
         <p style="margin:10px 0 0"><a href="/post-job?order=${encodeURIComponent(o.reference)}">Need someone to install this? Request an installer →</a></p>
       </div>`).join('') + '<p class="muted">Orders are matched to the email you used at checkout.</p>';
