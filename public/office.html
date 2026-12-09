@@ -1878,12 +1878,15 @@ async function openNewOrder(prefill = {}) {
       const label = `Delivery${how} – ${$('#no-suburb').value.trim() || q.suburbs[0]} ${pc}`;
       const existing = lines.find((l) => l.isDelivery);
       const price = q.fee == null ? '' : q.fee;
-      if (existing) Object.assign(existing, { description: label, price, qty: 1, manual: false });
+      // A delivery line staff typed themselves keeps their price; the calculated fee is shown as a guide.
+      const typed = existing && existing.custom && existing.price !== '' && existing.price != null;
+      if (typed) existing.description = existing.description.trim() || label;
+      else if (existing) Object.assign(existing, { description: label, price, qty: 1, manual: false });
       else lines.push({ isDelivery: true, description: label, price, qty: 1, note: '' });
       drawLines();
       const roads = q.toll && q.tollRoads.length ? ` (via ${q.tollRoads.map(esc).join(', ')})` : '';
-      msg.innerHTML = q.fee == null ? `<strong class="error">${esc(q.message)} Enter the delivery price.</strong>`
-        : `${money(q.fee)} inc GST — ${esc(q.message)}${roads}. ${q.km} km${q.kmSource === 'road' ? ' by road' : ' (estimated)'}.${q.payOnline ? '' : ' <strong class="error">Estimate only (over 30 km): check and adjust if needed.</strong>'}`;
+      msg.innerHTML = (typed ? `<strong>Your delivery line (${money(existing.price)}) was kept.</strong> Our delivery rules give ` : '') + (q.fee == null ? `<strong class="error">${esc(q.message)} Enter the delivery price.</strong>`
+        : `${money(q.fee)} inc GST — ${esc(q.message)}${roads}. ${q.km} km${q.kmSource === 'road' ? ' by road' : ' (estimated)'}.${q.payOnline ? '' : ' <strong class="error">Estimate only (over 30 km): check and adjust if needed.</strong>'}`);
     } catch (err) { msg.textContent = err.message; }
   };
   $('#no-delcalc').onclick = calcDelivery;
@@ -1912,7 +1915,7 @@ async function openNewOrder(prefill = {}) {
       <td data-linetotal="${i}">${money((Number(l.price) || 0) * (Number(l.qty) || 0))}</td>
       <td><button type="button" class="remove" data-rm="${i}" aria-label="Remove line">✕</button></td></tr>`).join('') || '<tr><td colspan="5" class="muted">No items yet — search above to add products.</td></tr>';
     updateTotals();
-    bg.querySelectorAll('[data-desc]').forEach((el) => el.oninput = () => { lines[+el.dataset.desc].description = el.value; });
+    bg.querySelectorAll('[data-desc]').forEach((el) => el.oninput = () => { const l = lines[+el.dataset.desc]; l.description = el.value; l.isDelivery = /^\s*delivery\b/i.test(el.value); });
     bg.querySelectorAll('[data-note]').forEach((el) => el.oninput = () => { lines[+el.dataset.note].note = el.value; });
     // Typing in a price or quantity only updates the totals (no redraw, so the cursor stays put).
     // A price typed by staff is kept; otherwise bulk tiers set the price from the quantity.
@@ -1928,7 +1931,7 @@ async function openNewOrder(prefill = {}) {
     lines.forEach((l, i) => { const c = bg.querySelector(`[data-linetotal="${i}"]`); if (c) c.textContent = money((Number(l.price) || 0) * (Number(l.qty) || 0)); });
     $('#no-total').textContent = 'Total ' + money(lines.reduce((s, l) => s + (Number(l.price) || 0) * (Number(l.qty) || 0), 0));
   }
-  $('#no-custom').onclick = () => { lines.push({ description: '', price: '', qty: 1 }); drawLines(); bg.querySelector(`[data-desc="${lines.length - 1}"]`).focus(); };
+  $('#no-custom').onclick = () => { lines.push({ description: '', price: '', qty: 1, custom: true }); drawLines(); bg.querySelector(`[data-desc="${lines.length - 1}"]`).focus(); };
   $('#no-search').oninput = () => {
     const words = $('#no-search').value.toLowerCase().split(/\s+/).filter(Boolean), box = $('#no-results');
     if (!words.length) { box.hidden = true; return; }
