@@ -800,7 +800,7 @@ async function renderDeliveries() {
     const docket = x.signed ? ` <a href="#" data-docket="${esc(x.id)}">✍ signed docket${x.signedShort ? ' ⚠' : ''}</a>` : '';
     return `<div class="sched-stop${x.cancelled ? ' cancelled' : ''}${x.delivered ? ' done' : ''}" data-stop-id="${esc(x.id)}">
       <div class="sched-when">${x.cancelled ? '<span class="status">Cancelled in calendar</span>' : when}</div>
-      <div class="sched-main"><span class="status ${x.kind === 'order' ? 'paid' : ''}" style="font-size:11px">${x.kind === 'order' ? 'Website / phone order' : x.example ? 'Example' : 'Calendar (MYOB)'}</span>
+      <div class="sched-main"><span class="status ${x.kind === 'order' ? 'paid' : ''}" style="font-size:11px">${x.kind === 'order' ? 'Website / phone order' : x.example ? 'Example' : 'Calendar (MYOB)'}</span>${x.overdue ? ` <span class="status due" style="font-size:11px">Was booked ${esc(new Date(x.overdue + 'T12:00:00').toLocaleDateString('en-AU', { weekday: 'short', day: 'numeric', month: 'short' }))} — not marked delivered</span>` : ''}
         <strong>${ref}</strong> ${esc(x.name)}${x.phone ? ` · ${esc(x.phone)}` : ''}<br>
         <span class="muted">${esc(x.address || x.suburb || 'No address')} · ${kmText(x)}</span>${x.kind === 'order' && !x.paid ? ' <span class="status unpaid">Not paid yet</span>' : ''}
         ${missingInfo(x) ? ' <span class="status due">Needs address/phone</span>' : ''}

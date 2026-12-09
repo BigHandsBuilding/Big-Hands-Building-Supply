@@ -465,10 +465,7 @@ app.get('/api/office/orders', async (req, res) => {
   if (!(await officeGuard(req, res))) return;
   if (!stripe) return res.json({ orders: [] });
   try {
-    const sessions = await stripe.checkout.sessions.list({ status: 'complete', limit: 50, expand: ['data.line_items'] });
-    const orders = await Promise.all(sessions.data.map(async (s) => sessionToOrder(s, await sessionItems(s))));
-    const invoices = await stripe.invoices.list({ limit: 50 });
-    for (const inv of invoices.data) if (isWebsiteInvoice(inv)) orders.push(invoiceToOrder(await withAllLines(inv)));
+    const orders = await deskOrders(req);
     orders.sort((a, b) => b.created - a.created);
     res.json({ orders });
   } catch (err) {
@@ -1008,11 +1005,25 @@ async function statusesFor(req, ids) {
   return Object.fromEntries((await sbAsUser(req, `order_status?order_id=in.${inList}&select=*`)).map((r) => [r.order_id, r]));
 }
 
-async function deskOrders() {
+async function deskOrders(req) {
   const sessions = await stripe.checkout.sessions.list({ status: 'complete', limit: 50, expand: ['data.line_items'] });
   const orders = await Promise.all(sessions.data.map(async (s) => sessionToOrder(s, await sessionItems(s))));
   const invoices = await stripe.invoices.list({ limit: 50 });
   for (const inv of invoices.data) if (isWebsiteInvoice(inv)) orders.push(invoiceToOrder(await withAllLines(inv)));
+  // Older orders still in progress (booked for a later day, not yet delivered/collected) fall outside the 50 newest:
+  // fetch those by id so they never drop off the run, packing list or schedule.
+  if (req) try {
+    const have = new Set(orders.map((o) => o.id));
+    const open = await sbAsUser(req, `order_status?select=order_id&or=(status.is.null,status.not.in.(delivered,collected,cancelled))&order_id=not.like.cal:*&limit=200`);
+    const missing = [...new Set(open.map((r) => r.order_id))].filter((id) => !have.has(id) && /^(cs|in)_[A-Za-z0-9_]+$/.test(id)).slice(0, 60);
+    const more = await Promise.all(missing.map(async (id) => {
+      try {
+        if (id.startsWith('cs_')) { const s = await stripe.checkout.sessions.retrieve(id); return s.status === 'complete' ? sessionToOrder(s, await sessionItems(s)) : null; }
+        const inv = await stripe.invoices.retrieve(id); return isWebsiteInvoice(inv) ? invoiceToOrder(await withAllLines(inv)) : null;
+      } catch (e) { console.error('older order fetch', id, e.message); return null; }
+    }));
+    orders.push(...more.filter(Boolean));
+  } catch (e) { console.error('older orders lookup failed:', e.message); }
   return orders;
 }
 
@@ -1024,7 +1035,7 @@ app.get('/api/driver/pack', async (req, res) => {
   const today = sydneyDate(), t = new Date(today + 'T12:00:00Z'); t.setUTCDate(t.getUTCDate() + 1);
   const tomorrow = t.toISOString().slice(0, 10);
   try {
-    const orders = stripe ? await deskOrders() : [];
+    const orders = stripe ? await deskOrders(req) : [];
     const ids = orders.map((o) => o.id);
     const inList = encodeURIComponent(`(${ids.map((i) => `"${i}"`).join(',')})`);
     const [statuses, edits] = ids.length ? await Promise.all([
@@ -1085,7 +1096,7 @@ app.get('/api/driver/run', async (req, res) => {
   if (!['driver', 'admin'].includes(role)) return res.status(403).json({ error: 'This page is for the delivery driver and office staff.' });
   const date = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.date || '')) ? String(req.query.date) : sydneyDate();
   try {
-    const orders = stripe ? await deskOrders() : [];
+    const orders = stripe ? await deskOrders(req) : [];
     const ids = orders.map((o) => o.id);
     const inList = encodeURIComponent(`(${ids.map((i) => `"${i}"`).join(',')})`);
     const [statuses, edits] = ids.length ? await Promise.all([
@@ -1232,7 +1243,7 @@ app.get('/api/office/schedule', async (req, res) => {
 async function buildSchedule(req) {
   const today = sydneyDate(), days = [...Array(14)].map((_, i) => { const d = new Date(today + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + i); return d.toISOString().slice(0, 10); });
   try {
-    const orders = stripe ? await deskOrders() : [];
+    const orders = stripe ? await deskOrders(req) : [];
     const cal = await calendarBookings(req, days[0], days[days.length - 1]);
     const st = await statusesFor(req, [...orders.map((o) => o.id), ...cal.map((r) => 'cal:' + r.event_id)]);
     const edits = orders.length ? await sbAsUser(req, `order_edits?order_id=in.${encodeURIComponent(`(${orders.map((o) => `"${o.id}"`).join(',')})`)}&select=*`) : [];
@@ -1249,6 +1260,8 @@ async function buildSchedule(req) {
         items: (o.items || []).length, paid: !!o.paid, created: o.created, date: s.delivery_date || null, myobRef: s.myob_ref || '',
         window: ws != null && we != null ? { start: ws, end: we, text: windowText(ws, we) } : null, win: ws != null && we != null ? { start: ws, end: we } : null, ...statusSummary(s) };
       if (!s.delivery_date) { if (s.status !== 'delivered') needsDate.push(stop); continue; }
+      // Booked for a day that has passed but never marked delivered: put it back in front of the office instead of losing it.
+      if (s.delivery_date < today && !['delivered', 'collected'].includes(s.status) && !s.delivered_at) { stop.overdue = s.delivery_date; needsDate.push(stop); continue; }
       if (byDay[s.delivery_date]) byDay[s.delivery_date].push(stop);
     }
     for (const r of cal) {
@@ -1280,6 +1293,7 @@ async function buildSchedule(req) {
     // ---- Things that need someone's attention (shown at the top of the Deliveries tab, and as a count on the tab) ----
     const attention = [], add = (level, text, extra = {}) => attention.push({ level, text, ...extra });
     const label = (x) => x.kind === 'order' ? `#${x.reference} ${x.name}`.trim() : `${x.subject || x.reference}${x.name ? ' (' + x.name + ')' : ''}`;
+    for (const x of needsDate) if (x.overdue) add('warn', `${label(x)} was booked for ${new Date(x.overdue + 'T12:00:00Z').toLocaleDateString('en-AU', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' })} but isn’t marked delivered. If it went out, mark it delivered; if not, give it a new day.`, { id: x.id });
     // 1. Is the hourly Outlook copy still running? (Mon–Sat 7am–5pm)
     const [imp] = await sbAsUser(req, 'settings?key=eq.email_import_last&select=value');
     const [lastCal] = await sbAsUser(req, 'calendar_deliveries?is_example=eq.false&select=synced_at&order=synced_at.desc&limit=1');
@@ -1436,7 +1450,7 @@ const short = (o) => JSON.stringify(o).slice(0, 12000);
 async function assistantRead(req, name, input) {
   const q = String(input.query || '').toLowerCase().trim(), words = q.split(/\s+/).filter(Boolean);
   if (name === 'find_orders') {
-    const orders = stripe ? await deskOrders() : [];
+    const orders = stripe ? await deskOrders(req) : [];
     const st = await statusesFor(req, orders.map((o) => o.id));
     const edits = orders.length ? await sbAsUser(req, `order_edits?order_id=in.${encodeURIComponent(`(${orders.map((o) => `"${o.id}"`).join(',')})`)}&select=*`) : [];
     const ed = Object.fromEntries(edits.map((r) => [r.order_id, r]));
