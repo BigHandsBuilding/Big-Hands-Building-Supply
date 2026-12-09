@@ -43,7 +43,8 @@ async function render() {
     removedNote = `${gone === 1 ? '1 item in your cart is' : gone + ' items in your cart are'} no longer available and ${gone === 1 ? 'was' : 'were'} removed. Please call 1300 242 799 if you need help finding a replacement.`;
   }
   const el = document.getElementById('cart');
-  const note = removedNote ? `<p class="info-box">${esc(removedNote)}</p>` : '';
+  const st = openStatus(), hol = /holidays/.test(st.text) ? `<p class="info-box"><strong>We’re closed for the holidays</strong> (${esc(st.text.replace(/^Closed for the holidays · /, ''))}). You can still order now — we’ll process it and be in touch as soon as we reopen.</p>` : '';
+  const note = hol + (removedNote ? `<p class="info-box">${esc(removedNote)}</p>` : '');
   if (!rows.length) { el.innerHTML = note + '<p>Your cart is empty.</p><a class="btn" href="/shop">Continue shopping</a>'; return; }
   const got = await getQuote();
   if (seq !== renderSeq) return; // ignore a slow answer for an old postcode

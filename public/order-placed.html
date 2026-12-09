@@ -26,5 +26,10 @@ if (ref) document.getElementById('ref').innerHTML = `Order number: <strong>${esc
 document.getElementById('msg').textContent = (isFinite(total) ? `Order total ${money(total)}${delivery ? (toConfirm ? ' plus delivery' : ' including delivery') : ''}. ` : '') +
   (delivery ? (toConfirm ? 'We’ll call you shortly to confirm the delivery cost and day, then send you a secure payment link. Payment is needed before delivery.' : 'We’ll call you to confirm your delivery day and send you a secure payment link — payment is needed before delivery. We deliver within 2 business days and message you the day before. Please have someone on site to help unload.')
             : 'We’ll call you when your order is ready to collect. You pay when you pick it up.');
+// During the holiday closure, say when we'll be in touch instead of "shortly".
+(() => { const st = typeof openStatus === 'function' && openStatus(); if (!st || !/holidays/.test(st.text)) return;
+  const box = document.createElement('div'); box.className = 'info-box'; box.style.cssText = 'text-align:left;margin:20px 0';
+  box.innerHTML = `<strong>We’re closed for the holidays</strong> (${esc(st.text.replace(/^Closed for the holidays · /, ''))}). Your order is safely in — we’ll be in touch as soon as we reopen.`;
+  const h1 = document.querySelector('section h1'); h1 && h1.insertAdjacentElement('afterend', box); })();
 </script>
 </body></html>
