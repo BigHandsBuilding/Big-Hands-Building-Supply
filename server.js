@@ -243,7 +243,8 @@ app.post('/api/order-in-person', async (req, res) => {
   if (tooManyOrders(req)) return res.status(429).json({ error: 'Too many orders from this connection. Please call us on 1300 242 799.' });
   const cart = readCart(b, await activePromotions());
   if (cart.error) return res.status(400).json({ error: cart.error });
-  const name = clean(b.name, 100), email = clean(b.email, 200), phone = clean(b.phone, 40);
+  // Emails are stored in lower case: Stripe's email search is case-sensitive and "My orders" looks them up in lower case.
+  const name = clean(b.name, 100), email = clean(b.email, 200).toLowerCase(), phone = clean(b.phone, 40);
   const d = deliveryFor(b, cart.lines);
   if (d.error) return res.status(400).json({ error: d.error });
   const fulfilment = d.fulfilment;
@@ -270,7 +271,7 @@ app.post('/api/order-in-person', async (req, res) => {
       description: `Website order – PAY IN PERSON. ${howLabel}`,
       custom_fields: [{ name: 'Payment', value: 'Pay in person' }, { name: 'Fulfilment', value: fulfilment === 'delivery' ? 'Delivery' : 'Pick up' }],
       footer: notes ? `Customer notes: ${notes}` : undefined,
-      metadata: { source: 'website', payment: 'in_person', fulfilment, phone, address: address.slice(0, 450), notes,
+      metadata: { source: 'website', payment: 'in_person', fulfilment, phone, customer_name: name, address: address.slice(0, 450), notes,
                   ...(fulfilment === 'delivery' ? { delivery_postcode: d.quote.postcode, delivery_suburb: d.suburb, delivery_fee: feeKnown ? String(d.quote.fee) : 'to confirm', delivery_km: String(d.quote.km) } : {}) },
     });
     if (feeKnown) {
@@ -439,7 +440,7 @@ function invoiceToOrder(inv) {
     payment, paid: inv.status === 'paid', origin: office ? (inv.metadata.order_type === 'counter' ? 'Counter order' : 'Phone order') : 'Website',
     payUrl: inv.status === 'open' && inv.metadata.payment === 'link' ? inv.hosted_invoice_url : null,
     fulfilment: inv.metadata.fulfilment === 'delivery' ? 'delivery' : 'pickup',
-    customer: { name: inv.customer_name || inv.metadata.customer_name || '', email: inv.customer_email, phone: inv.customer_phone || inv.metadata.phone },
+    customer: { name: inv.metadata.customer_name || inv.customer_name || '', email: inv.customer_email, phone: inv.customer_phone || inv.metadata.phone },
     address: inv.metadata.address || '', notes: inv.metadata.notes || '',
     items: inv.lines && inv.lines.data ? inv.lines.data.map((l) => ({ description: l.description, detail: '', quantity: l.quantity, sku: (l.metadata && l.metadata.sku) || '',
       unit: l.quantity ? Math.round(l.amount / l.quantity) / 100 : 0, variantId: (l.metadata && l.metadata.variant_id) || null })) : null,
@@ -534,6 +535,10 @@ async function officeLines(items) {
 // Order lines from the office form: catalogue items (price from the catalogue unless staff override it) or custom items (e.g. delivery fee, special cuts).
   const raw = Array.isArray(items) ? items.slice(0, 100) : [];
   const lines = [];
+  // Order-size promotions count every item in the order the promotion covers (same as the website cart).
+  const promos = await activePromotions(), promoQty = {};
+  for (const it of raw) { const f = it.variantId && variants.get(String(it.variantId)), pr = f && promoFor(f.product, promos), q = Math.floor(Number(it.qty));
+    if (pr && q > 0) promoQty[pr.id] = (promoQty[pr.id] || 0) + q; }
   for (const it of raw) {
     const quantity = Math.floor(Number(it.qty));
     if (!(quantity >= 1 && quantity <= 9999)) return { error: 'Each line needs a quantity between 1 and 9999.' };
@@ -543,7 +548,8 @@ async function officeLines(items) {
       if (!found) return { error: 'A product on this order is no longer in the catalogue.' };
       const { product, variant } = found;
       description = itemName(product, variant);
-      unit = it.price != null && it.price !== '' ? Number(it.price) : unitPrice(variant, quantity, promoFor(product, await activePromotions()));
+      const pr = promoFor(product, promos);
+      unit = it.price != null && it.price !== '' ? Number(it.price) : unitPrice(variant, quantity, pr, pr ? promoQty[pr.id] : quantity);
       meta = { handle: product.handle, variant_id: variant.id, sku: variant.sku };
     } else {
       description = clean(it.description, 200);
@@ -648,9 +654,17 @@ app.post('/api/office/order/:id/replace', async (req, res) => {
         unit_amount_decimal: String(Math.round(l.unit * 100)), quantity: l.quantity, metadata: l.meta });
     }
     let final = await stripe.invoices.finalizeInvoice(inv.id, { auto_advance: false });
-    if (md.payment === 'link') final = await stripe.invoices.sendInvoice(final.id);
-    await stripe.invoices.voidInvoice(old.id);
+    // Cancel the old invoice BEFORE the new one is emailed: if the customer paid the old link in the meantime,
+    // the void fails, so cancel the new one instead and tell staff (never two live payment links).
+    try { await stripe.invoices.voidInvoice(old.id); }
+    catch (e) {
+      await stripe.invoices.voidInvoice(final.id).catch(() => {});
+      await stripe.invoices.update(final.id, { metadata: { hidden: 'yes' } }).catch(() => {});
+      const now = await stripe.invoices.retrieve(old.id).catch(() => null);
+      return res.status(409).json({ error: now && now.status === 'paid' ? 'The customer has just paid the original invoice, so it wasn’t changed. Refresh the order desk and record any changes as a note.' : 'Couldn’t cancel the original invoice, so nothing was changed. Refresh the order desk and try again.' });
+    }
     await stripe.invoices.update(old.id, { metadata: { replaced_by: final.number || final.id } });
+    if (md.payment === 'link') final = await stripe.invoices.sendInvoice(final.id);
     res.json({ id: final.id, reference: final.number, total: final.total / 100, oldTotal: old.total / 100, payUrl: md.payment === 'link' ? final.hosted_invoice_url : null });
   } catch (err) {
     console.error('replace order error:', err.type, err.code, err.message);
@@ -1132,7 +1146,7 @@ app.get('/api/driver/run', async (req, res) => {
       if (s.status === 'cancelled') continue;
       // Same order entered from the website into MYOB and also booked in the calendar: show it once (the website order, with the booked time).
       const twin = stops.find((x) => x.origin !== 'calendar' && refDigits(x._myob).some((n) => invRefs(r).includes(n)));
-      if (twin) { if (!twin.startsAt) { const c = calendarStop(r, s); twin.startsAt = r.starts_at; twin.window = c.window; } if (!twin.address && (r.address || r.location)) twin.address = r.address || r.location; continue; }
+      if (twin) { if (!twin.startsAt) { const c = calendarStop(r, s); twin.startsAt = r.starts_at; twin.window = c.window; twin.win = calWin(r); } if (!twin.address && (r.address || r.location)) twin.address = r.address || r.location; continue; }
       stops.push({ ...calendarStop(r, s), pos: placeFor(r.address || r.location, r.suburb), tripGroup: r.tripGroup, win: calWin(r) });
     }
     loadTogether(stops);
