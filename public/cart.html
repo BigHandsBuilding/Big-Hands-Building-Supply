@@ -18,24 +18,37 @@ const savePref = () => { try { localStorage.setItem('bh_fulfilment', JSON.string
 fetch('/api/config').then((r) => r.json()).then((c) => { stripeEnabled = c.stripeEnabled; render(); });
 
 async function getQuote() {
-  quote = null; quoteErr = '';
-  if (fulfilment !== 'delivery' || !/^\d{4}$/.test(postcode)) return;
+  let q = null, qe = '';
+  if (fulfilment !== 'delivery') return { q, qe };
+  if (!/^\d{4}$/.test(postcode)) return { q, qe: postcode ? 'Please enter a 4-digit postcode.' : '' };
   try {
     const res = await fetch('/api/delivery-quote', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ postcode, items: Cart.get() }) });
     const d = await res.json();
     if (!res.ok) throw new Error(d.error || 'Could not calculate delivery');
-    quote = d;
-    if (!suburb && d.suburbs.length === 1) suburb = d.suburbs[0];
-  } catch (e) { quoteErr = e.message; }
+    q = d;
+  } catch (e) { qe = e.message; }
+  return { q, qe };
 }
 
+let renderSeq = 0, removedNote = '';
+
 async function render() {
+  const seq = ++renderSeq;
   const cat = await getCatalog();
+  if (seq !== renderSeq) return; // a newer render (e.g. postcode changed again) has taken over
   const rows = Cart.get().map((i) => ({ ...i, ...cat.variants[i.variantId] })).filter((r) => r.product);
-  if (rows.length !== Cart.get().length) Cart.save(rows.map(({ variantId, qty }) => ({ variantId, qty })));
+  const gone = Cart.get().length - rows.length;
+  if (gone > 0) {
+    Cart.save(rows.map(({ variantId, qty }) => ({ variantId, qty })));
+    removedNote = `${gone === 1 ? '1 item in your cart is' : gone + ' items in your cart are'} no longer available and ${gone === 1 ? 'was' : 'were'} removed. Please call 1300 242 799 if you need help finding a replacement.`;
+  }
   const el = document.getElementById('cart');
-  if (!rows.length) { el.innerHTML = '<p>Your cart is empty.</p><a class="btn" href="/shop">Continue shopping</a>'; return; }
-  await getQuote();
+  const note = removedNote ? `<p class="info-box">${esc(removedNote)}</p>` : '';
+  if (!rows.length) { el.innerHTML = note + '<p>Your cart is empty.</p><a class="btn" href="/shop">Continue shopping</a>'; return; }
+  const got = await getQuote();
+  if (seq !== renderSeq) return; // ignore a slow answer for an old postcode
+  quote = got.q; quoteErr = got.qe;
+  if (quote && !suburb && quote.suburbs.length === 1) suburb = quote.suburbs[0];
   // Order-size promotions count everything in the cart that the promotion covers.
   const promoQty = {};
   rows.forEach((r) => { const pr = r.variant.promo; if (pr) promoQty[pr.id] = (promoQty[pr.id] || 0) + r.qty; });
@@ -50,7 +63,7 @@ async function render() {
   const canPayOnline = stripeEnabled && !problems.length && (fulfilment === 'pickup' || deliveryKnown);
   const canInPerson = stripeEnabled && !problems.length && (fulfilment === 'pickup' || !!quote);
 
-  el.innerHTML = `<div class="cart-layout"><div>
+  el.innerHTML = note + `<div class="cart-layout"><div>
     <table class="cart">
       <tr><th class="hide-sm"></th><th>Product</th><th class="hide-sm">Price</th><th>Qty</th><th>Total</th><th></th></tr>
       ${rows.map((r) => `<tr>
@@ -118,7 +131,7 @@ async function render() {
       <div class="full"><label for="ip-email">Email</label><input id="ip-email" name="email" type="email" required autocomplete="email"></div>
       ${fulfilment === 'delivery' ? `<div class="full"><label for="ip-address">Street address in ${esc(suburb || '')} ${esc(postcode)}</label><input id="ip-address" name="address" required autocomplete="address-line1" placeholder="e.g. 12 Smith Street"></div>` : ''}
       <div class="full"><label for="ip-notes">Notes (optional)</label><textarea id="ip-notes" name="notes" rows="3" placeholder="Preferred day/time, cut lengths, site access…"></textarea></div>
-      <input name="website" tabindex="-1" autocomplete="off" style="position:absolute;left:-9999px" aria-hidden="true">
+      <input name="hp_x9" tabindex="-1" autocomplete="off" style="position:absolute;left:-9999px" aria-hidden="true">
       <div class="full"><p id="ip-err" class="error"></p><button class="btn" type="submit" id="ip-submit">Place order – ${money(total)}${fulfilment === 'delivery' && !deliveryKnown ? ' + delivery' : ''}</button></div>
     </form>
   </div>`;
@@ -134,6 +147,9 @@ async function render() {
   document.getElementById('inperson-btn').onclick = () => { panel.hidden = false; panel.scrollIntoView({ behavior: 'smooth' }); document.getElementById('ip-name').focus(); };
   document.getElementById('inperson-form').onsubmit = placeInPersonOrder;
 }
+
+// Coming back from Stripe with the Back button can restore this page as it was ("Redirecting to payment…"); redraw it.
+window.addEventListener('pageshow', (e) => { if (e.persisted) render(); });
 
 const orderBody = () => ({ items: Cart.get(), fulfilment, postcode, suburb });
 

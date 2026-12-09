@@ -105,7 +105,9 @@ getCatalog().then((cat) => {
     selected[+box.dataset.i] = b.dataset.val;
     // If the combination doesn't exist, jump to the closest one that keeps this choice.
     if (!find(selected)) {
-      const alt = p.variants.find((v) => v.options[+box.dataset.i] === b.dataset.val && v.available) || p.variants.find((v) => v.options[+box.dataset.i] === b.dataset.val);
+      // Keep as many of the other choices as possible (e.g. keep the colour when changing size), preferring in-stock.
+      const i = +box.dataset.i, score = (v) => v.options.reduce((n, o, k) => n + (k !== i && o === selected[k] ? 2 : 0), 0) + (v.available ? 1 : 0);
+      const alt = p.variants.filter((v) => v.options[i] === b.dataset.val).sort((a, c) => score(c) - score(a))[0];
       if (alt) selected = [...alt.options];
     }
     update();

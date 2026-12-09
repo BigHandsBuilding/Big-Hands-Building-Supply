@@ -233,13 +233,19 @@ function tooManyOrders(req, max = 5, windowMs = 30 * 60 * 1000) {
   const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
   const now = Date.now(), times = (recentOrders.get(ip) || []).filter((t) => now - t < windowMs);
   if (recentOrders.size > 5000) recentOrders.clear();
-  if (times.length >= max) return true;
-  times.push(now); recentOrders.set(ip, times); return false;
+  return times.length >= max;
 }
+// Only orders that were actually placed count towards the limit (not typos or failed attempts).
+function noteOrder(req) {
+  const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
+  const now = Date.now(); recentOrders.set(ip, [...(recentOrders.get(ip) || []).filter((t) => now - t < 30 * 60 * 1000), now]);
+}
+// State for an address line, from the postcode (most are NSW; ACT and border towns aren't).
+const stateFor = (pc) => { const n = +pc; return (n >= 200 && n <= 299) || (n >= 2600 && n <= 2618) || (n >= 2900 && n <= 2920) ? 'ACT' : n >= 3000 && n < 4000 ? 'VIC' : n >= 4000 && n < 5000 ? 'QLD' : 'NSW'; };
 app.post('/api/order-in-person', async (req, res) => {
   if (!stripe) return res.status(503).json({ error: 'Ordering is not available right now. Please call 1300 242 799.' });
   const b = req.body || {};
-  if (b.website) return res.status(400).json({ error: 'Could not place order.' }); // spam trap field
+  if (b.website || b.hp_x9) return res.status(400).json({ error: 'Could not place order.' }); // spam trap field
   if (tooManyOrders(req)) return res.status(429).json({ error: 'Too many orders from this connection. Please call us on 1300 242 799.' });
   const cart = readCart(b, await activePromotions());
   if (cart.error) return res.status(400).json({ error: cart.error });
@@ -251,7 +257,7 @@ app.post('/api/order-in-person', async (req, res) => {
   const street = clean(b.address, 250), notes = clean(b.notes, 450);
   if (!name || !phone || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return res.status(400).json({ error: 'Please enter your name, phone number and a valid email.' });
   if (fulfilment === 'delivery' && !street) return res.status(400).json({ error: 'Please enter the street address for delivery.' });
-  const address = fulfilment === 'delivery' ? `${street}, ${d.suburb} NSW ${d.quote.postcode}` : '';
+  const address = fulfilment === 'delivery' ? `${street}, ${d.suburb} ${stateFor(d.quote.postcode)} ${d.quote.postcode}` : '';
   const feeKnown = fulfilment === 'delivery' && d.quote.payOnline;
 
   const howLabel = fulfilment === 'delivery'
@@ -291,6 +297,7 @@ app.post('/api/order-in-person', async (req, res) => {
       });
     }
     const final = await stripe.invoices.finalizeInvoice(invoice.id, { auto_advance: false });
+    noteOrder(req);
     res.json({ reference: final.number, total: final.total / 100, fulfilment, deliveryToConfirm: fulfilment === 'delivery' && !feeKnown });
   } catch (err) {
     console.error('In-person order error:', err.type, err.code, err.message);
@@ -1336,7 +1343,7 @@ async function buildSchedule(req) {
         if (x.kind === 'calendar' && !(x.cal.items && x.cal.items.length) && !x.dupOf) add('info', `${label(x)} (${when}) has no packing list typed in — the customer will sign for “everything on the invoice” instead of item by item.`, where);
       }
     }
-    for (const x of needsDate) add('warn', `Delivery order ${label(x)} has no delivery day yet${x.paid ? '' : ' (and isn’t paid)'}.`, { id: x.id });
+    for (const x of needsDate) if (!x.overdue) add('warn', `Delivery order ${label(x)} has no delivery day yet${x.paid ? '' : ' (and isn’t paid)'}.`, { id: x.id });
     // 3. Last 14 days: failed deliveries, missing items, unfinished trips, website orders not entered in MYOB.
     const since = new Date(Date.now() - 14 * 864e5).toISOString();
     const recent = await sbAsUser(req, `order_status?updated_at=gte.${since}&select=order_id,status,trip_started_at,trip_returned_at,driver_note,signoff,signed_at,delivery_date,issue_resolved_at,myob_entered_at,delivered_at`);
@@ -1362,7 +1369,7 @@ async function buildSchedule(req) {
     }
     const openShifts = await sbAsUser(req, `driver_shifts?ended_at=is.null&work_date=lt.${today}&select=id,work_date`);
     for (const x of openShifts) add('warn', `The driver didn’t clock off on ${x.work_date}. Set the finish time under Staff → Driver hours & pay.`);
-    needsDate.sort((a, b) => a.created - b.created);
+    needsDate.sort((a, b) => (b.overdue ? 1 : 0) - (a.overdue ? 1 : 0) || a.created - b.created);
     return { today, planning: PLAN, needsDate, days: out, attention };
   } finally { /* errors go to the caller */ }
 }

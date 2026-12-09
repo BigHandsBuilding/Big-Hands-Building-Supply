@@ -19,7 +19,8 @@ const CATEGORIES = ['Carport', 'Awning', 'Decking', 'Fencing', 'Roofing – Colo
 async function start() {
   const s = await Auth.session();
   if (!s) return renderLogin(root, { title: 'Log in to request an installer', intro: 'You’ll need a free account so you can track your request and see who accepts it.', onDone: start });
-  const p = await Auth.profile();
+  const p = (await Auth.profile().catch(() => null)) || {};
+  if (!p.email) p.email = (s.user && s.user.email) || '';
   root.innerHTML = `
     <form class="form" id="job">
       <div class="full"><h2 style="margin:0">The job</h2></div>

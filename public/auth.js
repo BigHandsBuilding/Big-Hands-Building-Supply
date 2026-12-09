@@ -80,6 +80,9 @@ function renderLogin(el, { title = 'Log in to your account', intro = '', onDone 
           data: { full_name: $('#a-name').value.trim(), phone: $('#a-phone').value.trim() } } });
         if (error) throw error;
         if (data.session) return onDone && onDone();
+        if (data.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
+          msg.textContent = 'An account with this email already exists — log in, or use “Forgot password” to reset it.'; return;
+        }
         msg.className = 'stock'; msg.textContent = 'Nearly done! We’ve emailed you a link to confirm your account. Click it, then log in here.';
       }
       if (mode === 'reset') {
