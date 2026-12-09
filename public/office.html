@@ -178,7 +178,15 @@ async function renderOrders({ quiet = false } = {}) {
     </div>
     <div class="toolbar"><input id="o-search" type="search" placeholder="Search name, phone, email or order number…" value="${esc(orderQuery)}" style="flex:1;max-width:460px"><span class="muted">Updates automatically every minute</span><button class="btn ghost" id="new-order">+ Phone / counter order</button></div>
     ${unscheduled.length ? `<div class="alert">${unscheduled.length} delivery order${unscheduled.length === 1 ? '' : 's'} still need${unscheduled.length === 1 ? 's' : ''} a delivery date.</div>` : ''}
-    <div class="table-scroll"><table class="admin"><thead><tr><th>Order</th><th>Customer</th><th>Items</th><th>Pick-up / delivery</th><th>Status</th><th></th></tr></thead><tbody id="o-rows"></tbody></table></div>
+    <style>@media (max-width:720px){
+      .orders-tbl thead{display:none}
+      .orders-tbl,.orders-tbl tbody,.orders-tbl tr,.orders-tbl td{display:block;width:auto}
+      .orders-tbl tr{border:1px solid var(--line,#e3e6ea);border-radius:10px;padding:10px 12px;margin:0 0 12px;background:#fff}
+      .orders-tbl td{border:0;padding:4px 0}
+      .orders-tbl td:last-child{display:flex;flex-wrap:wrap;gap:6px}
+      .orders-tbl td:last-child .btn{width:auto;flex:1 1 140px}
+    }</style>
+    <div class="table-scroll"><table class="admin orders-tbl"><thead><tr><th>Order</th><th>Customer</th><th>Items</th><th>Pick-up / delivery</th><th>Status</th><th></th></tr></thead><tbody id="o-rows"></tbody></table></div>
     <p class="muted">Shows the latest 50 online and 50 pay-in-person orders. Pay-in-person orders are marked paid in Stripe (Invoices → Mark as paid).</p>`;
   const doubles = possibleDoubles(orders);
   const draw = () => {
