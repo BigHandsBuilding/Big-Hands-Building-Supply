@@ -151,6 +151,8 @@ async function render() {
 // Coming back from Stripe with the Back button can restore this page as it was ("Redirecting to payment…"); redraw it.
 window.addEventListener('pageshow', (e) => { if (e.persisted) render(); });
 
+// One key per visit: if the connection drops and the customer presses the button again, Stripe won't make a second invoice.
+const orderKey = (crypto.randomUUID ? crypto.randomUUID() : String(Math.random()).slice(2) + Date.now());
 const orderBody = () => ({ items: Cart.get(), fulfilment, postcode, suburb });
 
 async function checkout() {
@@ -174,7 +176,7 @@ async function placeInPersonOrder(e) {
   document.getElementById('ip-err').textContent = '';
   try {
     const data = Object.fromEntries(new FormData(e.target));
-    const res = await fetch('/api/order-in-person', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...data, ...orderBody() }) });
+    const res = await fetch('/api/order-in-person', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...data, ...orderBody(), orderKey }) });
     const out = await res.json();
     if (!res.ok) throw new Error(out.error || 'Could not place order');
     Cart.clear();

@@ -30,7 +30,7 @@ app.use(express.static(path.join(__dirname, 'public'), { extensions: ['html'] })
 
 app.get('/api/catalog', async (req, res) => {
   const promotions = await activePromotions();
-  res.set('Cache-Control', 'public, max-age=30, s-maxage=60, stale-while-revalidate=300');
+  res.set('Cache-Control', 'public, max-age=30, s-maxage=60, stale-while-revalidate=60');
   res.json({ categories: catalog.categories, products: catalog.products, promotions });
 });
 
@@ -263,10 +263,15 @@ app.post('/api/order-in-person', async (req, res) => {
   const howLabel = fulfilment === 'delivery'
     ? `Delivery to: ${address}${feeKnown ? '' : ' (delivery cost to be confirmed by phone)'}`
     : PICKUP_LABEL;
+  // Retrying the exact same order (same browser key and same details) reuses Stripe's earlier result instead of
+  // making a second invoice; any change to the order gives new keys.
+  const okey = /^[\w-]{8,64}$/.test(String(b.orderKey || '')) ? require('crypto').createHash('sha256')
+    .update(JSON.stringify([b.orderKey, cart.lines.map((l) => [l.variant.id, l.quantity, l.unit]), name, email, phone, address, fulfilment, notes])).digest('hex').slice(0, 40) : null;
+  const idem = (s) => (okey ? { idempotencyKey: `inperson-${okey}-${s}` } : undefined);
   try {
     // Reuse the customer's existing Stripe record (same email) so the customer list doesn't fill with duplicates.
     const customer = (await stripe.customers.list({ email, limit: 1 })).data[0]
-      || await stripe.customers.create({ name, email, phone, metadata: { source: 'website' } });
+      || await stripe.customers.create({ name, email, phone, metadata: { source: 'website' } }, idem('cust'));
     const invoice = await stripe.invoices.create({
       customer: customer.id,
       currency: 'aud',
@@ -279,12 +284,13 @@ app.post('/api/order-in-person', async (req, res) => {
       footer: invoiceFooter(notes ? `Customer notes: ${notes}` : ''),
       metadata: { source: 'website', payment: 'in_person', fulfilment, phone, customer_name: name, address: address.slice(0, 450), notes,
                   ...(fulfilment === 'delivery' ? { delivery_postcode: d.quote.postcode, delivery_suburb: d.suburb, delivery_fee: feeKnown ? String(d.quote.fee) : 'to confirm', delivery_km: String(d.quote.km) } : {}) },
-    });
+    }, idem('inv'));
     if (feeKnown) {
       await stripe.invoiceItems.create({ customer: customer.id, invoice: invoice.id, currency: 'aud',
         description: `Delivery – ${d.suburb} ${d.quote.postcode}`, unit_amount_decimal: String(Math.round(d.quote.fee * 100)), quantity: 1,
-        metadata: { delivery: 'yes' } });
+        metadata: { delivery: 'yes' } }, idem('del'));
     }
+    let n = 0;
     for (const { product, variant, quantity, unit } of cart.lines) {
       await stripe.invoiceItems.create({
         customer: customer.id,
@@ -294,9 +300,9 @@ app.post('/api/order-in-person', async (req, res) => {
         unit_amount_decimal: String(Math.round(unit * 100)),
         quantity,
         metadata: { handle: product.handle, variant_id: variant.id, sku: variant.sku },
-      });
+      }, idem('line' + n++));
     }
-    const final = await stripe.invoices.finalizeInvoice(invoice.id, { auto_advance: false });
+    const final = await stripe.invoices.finalizeInvoice(invoice.id, { auto_advance: false }, idem('fin'));
     noteOrder(req);
     res.json({ reference: final.number, total: final.total / 100, fulfilment, deliveryToConfirm: fulfilment === 'delivery' && !feeKnown });
   } catch (err) {
