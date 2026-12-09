@@ -88,7 +88,7 @@ app.get('/shop', (req, res) => {
 });
 
 // Search engines: robots.txt and a sitemap of every page, category and product.
-const siteBase = (req) => `https://${req.headers['x-forwarded-host'] || req.headers.host}`;
+const siteBase = (req) => (process.env.BASE_URL ? process.env.BASE_URL.replace(/\/$/, '') : `https://${req.headers['x-forwarded-host'] || req.headers.host}`);
 app.get('/robots.txt', (req, res) => res.type('text/plain').send(
   `User-agent: *\nDisallow: /office\nDisallow: /driver\nDisallow: /account\nDisallow: /tradie\nDisallow: /cart\nDisallow: /success\nDisallow: /order-placed\nDisallow: /api/\nSitemap: ${siteBase(req)}/sitemap.xml\n`));
 app.get('/sitemap.xml', (req, res) => {
