@@ -6,13 +6,100 @@
 <link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Karla:wght@400;600&family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/styles.css"><script src="/app.js"></script>
 </head><body>
-<style>.hero-home{background-image:url('/img/hero-carport.jpg');background-position:center 60%}@media (max-width:700px){.hero-home{background-image:url('/img/hero-carport-960.jpg')}}</style>
-<div class="hero hero-home"><div class="wrap">
-  <p class="lead">Quality Building Materials. Reliable Local Service.</p>
-  <h1>Built for Builders.<br>Trusted by Tradies.</h1>
-  <p>From composite decking and aluminium to roofing and carport everything you need, delivered fast across South West Sydney.</p>
-  <p><a class="btn" href="/shop">Shop now</a> <a class="btn light" href="/contact#quote">Get a quote</a></p>
-</div></div>
+<style>
+/* ---- Home hero: crossfading slideshow of our own projects, slow zoom, staggered text ---- */
+.hero-home{background:#0b1620;overflow:hidden;min-height:clamp(520px,78vh,760px);display:flex;align-items:center;padding:96px 0 110px}
+.hero-home::before{z-index:1;background:linear-gradient(100deg,rgba(6,12,18,.88) 0%,rgba(6,12,18,.62) 42%,rgba(6,12,18,.12) 100%)}
+.hero-home::after{content:"";position:absolute;inset:auto 0 0 0;height:140px;z-index:1;background:linear-gradient(0deg,rgba(6,12,18,.55),transparent);pointer-events:none}
+.hero-home .wrap{z-index:2;width:100%}
+.hero-slides{position:absolute;inset:0;z-index:0}
+.hero-slide{position:absolute;inset:0;opacity:0;transition:opacity 1.6s ease}
+.hero-slide.on{opacity:1}
+.hero-slide img{width:100%;height:100%;object-fit:cover;transform:scale(1.04);transform-origin:var(--o,60% 50%)}
+.hero-slide.on img{animation:kenburns 9s ease-out forwards}
+@keyframes kenburns{from{transform:scale(1.04) translate3d(0,0,0)}to{transform:scale(1.14) translate3d(var(--dx,-1.5%),var(--dy,-1%),0)}}
+.hero-home .lead,.hero-home h1,.hero-home p{opacity:0;transform:translateY(18px);animation:heroUp .9s cubic-bezier(.2,.7,.2,1) forwards}
+.hero-home .lead{animation-delay:.15s}.hero-home h1{animation-delay:.3s}.hero-home h1+p{animation-delay:.5s}.hero-home p:last-of-type{animation-delay:.68s}
+.hero-home h1 .hl{background:linear-gradient(90deg,#fff 0%,#9ed8f5 50%,#fff 100%);background-size:200% 100%;-webkit-background-clip:text;background-clip:text;color:transparent;animation:sheen 6s ease-in-out 1.4s infinite}
+@keyframes heroUp{to{opacity:1;transform:none}}
+@keyframes sheen{0%,100%{background-position:100% 0}50%{background-position:0 0}}
+.hero-caption{position:absolute;right:24px;bottom:28px;z-index:2;display:flex;align-items:center;gap:14px}
+.hero-chip{display:inline-flex;align-items:center;gap:8px;padding:8px 14px;border-radius:999px;background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.28);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);color:#fff;font-size:13.5px;font-weight:600;text-decoration:none;transition:background .25s}
+.hero-chip{white-space:nowrap}.hero-chip .more{opacity:.8;font-weight:500}
+.hero-chip:hover{background:rgba(255,255,255,.24);color:#fff}
+.hero-chip .dot{width:8px;height:8px;border-radius:50%;background:#5cc8f2;box-shadow:0 0 0 0 rgba(92,200,242,.7);animation:pulse 2s infinite}
+@keyframes pulse{70%{box-shadow:0 0 0 9px rgba(92,200,242,0)}100%{box-shadow:0 0 0 0 rgba(92,200,242,0)}}
+.hero-dots{display:flex;gap:8px}
+.hero-dots button{width:28px;height:4px;border:0;border-radius:4px;padding:0;background:rgba(255,255,255,.35);cursor:pointer;overflow:hidden;position:relative}
+.hero-dots button.on::after{content:"";position:absolute;inset:0;background:#fff;transform-origin:left;animation:bar 6.5s linear forwards}
+@keyframes bar{from{transform:scaleX(0)}to{transform:scaleX(1)}}
+.hero-scroll{position:absolute;left:50%;bottom:22px;z-index:2;width:26px;height:42px;margin-left:-13px;border:2px solid rgba(255,255,255,.6);border-radius:14px}
+.hero-scroll::after{content:"";position:absolute;left:50%;top:8px;width:4px;height:8px;margin-left:-2px;border-radius:2px;background:#fff;animation:wheel 1.8s ease-in-out infinite}
+@keyframes wheel{0%{opacity:0;transform:translateY(0)}30%{opacity:1}100%{opacity:0;transform:translateY(12px)}}
+/* Sections drift in as you scroll */
+.reveal{opacity:0;transform:translateY(28px);transition:opacity .8s ease,transform .8s cubic-bezier(.2,.7,.2,1)}
+.reveal.in{opacity:1;transform:none}
+@media (max-width:700px){
+  .hero-home{min-height:600px;align-items:flex-end;padding:120px 0 96px}
+  .hero-home::before{background:linear-gradient(180deg,rgba(6,12,18,.35) 0%,rgba(6,12,18,.7) 45%,rgba(6,12,18,.9) 100%)}
+  .hero-caption{left:16px;right:16px;bottom:22px;justify-content:space-between}
+  .hero-chip{font-size:12.5px;padding:7px 12px}.hero-chip .more{display:none}
+  .hero-scroll{display:none}
+}
+@media (prefers-reduced-motion:reduce){
+  .hero-slide.on img,.hero-home h1 .hl,.hero-chip .dot,.hero-scroll::after,.hero-dots button.on::after{animation:none}
+  .hero-home .lead,.hero-home h1,.hero-home p{animation:none;opacity:1;transform:none}
+  .reveal{opacity:1;transform:none;transition:none}
+}
+</style>
+<div class="hero hero-home">
+  <div class="hero-slides" aria-hidden="true">
+    <div class="hero-slide on" data-cap="Insulated panel patio" style="--o:55% 45%;--dx:-1.5%;--dy:-1%"><picture><source media="(max-width:700px)" srcset="/img/hero/patio-m.jpg"><img src="/img/hero/patio.jpg" alt="" fetchpriority="high"></picture></div>
+    <div class="hero-slide" data-cap="Polycarbonate gable roof" data-src="gable" style="--o:50% 60%;--dx:1.5%;--dy:-1%"></div>
+    <div class="hero-slide" data-cap="Aluminium louvre canopy" data-src="louvre" style="--o:60% 40%;--dx:-2%;--dy:1%"></div>
+    <div class="hero-slide" data-cap="Insulated verandah roof" data-src="verandah" style="--o:40% 55%;--dx:1.5%;--dy:-1%"></div>
+    <div class="hero-slide" data-cap="Arched polycarbonate carport" data-src="carport" style="--o:50% 50%;--dx:-1%;--dy:-1.5%"></div>
+  </div>
+  <div class="wrap">
+    <p class="lead">Quality Building Materials. Reliable Local Service.</p>
+    <h1>Built for Builders.<br><span class="hl">Trusted by Tradies.</span></h1>
+    <p>From composite decking and aluminium to roofing and carport everything you need, delivered fast across South West Sydney.</p>
+    <p><a class="btn" href="/shop">Shop now</a> <a class="btn light" href="/contact#quote">Get a quote</a></p>
+  </div>
+  <div class="hero-caption"><a class="hero-chip" href="/projects"><span class="dot"></span><span id="hero-cap">Insulated panel patio</span><span class="more">· see our work</span> →</a><div class="hero-dots" id="hero-dots"></div></div>
+</div>
+<script>
+(() => {
+  const hero = document.querySelector('.hero-home'), slides = [...hero.querySelectorAll('.hero-slide')];
+  const dots = document.getElementById('hero-dots'), cap = document.getElementById('hero-cap');
+  const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  let i = 0, timer;
+  // Load the other photos once the first one is showing, so the page opens fast.
+  const fill = (s) => { if (s.dataset.src && !s.firstChild) s.innerHTML = `<picture><source media="(max-width:700px)" srcset="/img/hero/${s.dataset.src}-m.jpg"><img src="/img/hero/${s.dataset.src}.jpg" alt="" decoding="async"></picture>`; };
+  slides.forEach((s, n) => { const b = document.createElement('button'); b.type = 'button'; b.setAttribute('aria-label', 'Show photo ' + (n + 1) + ': ' + s.dataset.cap); b.onclick = () => { show(n); start(); }; dots.appendChild(b); });
+  function show(n) {
+    fill(slides[n]); fill(slides[(n + 1) % slides.length]);
+    slides[i].classList.remove('on'); dots.children[i].classList.remove('on');
+    i = n; const s = slides[i];
+    // restart the slow zoom on the incoming photo
+    const img = s.querySelector('img'); if (img) { img.style.animation = 'none'; void img.offsetWidth; img.style.animation = ''; }
+    s.classList.add('on'); void dots.children[i].offsetWidth; dots.children[i].classList.add('on');
+    cap.textContent = s.dataset.cap;
+  }
+  const start = () => { clearInterval(timer); if (!calm) timer = setInterval(() => !document.hidden && show((i + 1) % slides.length), 6500); };
+  dots.children[0].classList.add('on');
+  addEventListener('load', () => fill(slides[1]));
+  start();
+  // Sections drift in as they come into view.
+  if ('IntersectionObserver' in window && !calm) {
+    const io = new IntersectionObserver((es) => es.forEach((e) => { if (e.isIntersecting) { e.target.classList.add('in'); io.unobserve(e.target); } }), { rootMargin: '0px 0px -8% 0px' });
+    document.querySelectorAll('main section:not(.trust) .wrap > *, body > section:not(.trust) .wrap > *').forEach((el) => {
+      if (el.getBoundingClientRect().top < innerHeight) return;
+      el.classList.add('reveal'); io.observe(el);
+    });
+  }
+})();
+</script>
 
 <section class="trust" style="padding:28px 0"><div class="wrap">
   <div><strong>15+ years</strong>of market expertise</div>
