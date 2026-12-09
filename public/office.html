@@ -1142,10 +1142,10 @@ function setupAssistant() {
     .ai-card .btn{padding:6px 12px;font-size:13px}
     #ai-form{display:flex;gap:6px;padding:10px;border-top:1px solid var(--line)}
     #ai-form textarea{flex:1;resize:none;font:inherit;padding:8px;border:1px solid var(--line);border-radius:6px}
-    @media (max-width:520px){#ai-panel{right:6px;left:6px;width:auto;bottom:70px;height:calc(100vh - 90px)}}`;
+    @media (max-width:520px){#ai-panel{right:6px;left:6px;width:auto;bottom:70px;height:calc(100vh - 90px)}#ai-btn{left:12px;right:auto;bottom:12px;padding:10px 14px}#ai-btn span{display:none}}`;
   document.head.appendChild(css);
   const btn = document.createElement('button');
-  btn.id = 'ai-btn'; btn.className = 'btn'; btn.textContent = '✨ Ask the assistant';
+  btn.id = 'ai-btn'; btn.className = 'btn'; btn.innerHTML = '✨<span> Ask the assistant</span>'; btn.setAttribute('aria-label', 'Ask the assistant'); btn.title = 'Ask the assistant';
   document.body.appendChild(btn);
   btn.onclick = () => { const p = document.getElementById('ai-panel'); if (p) { p.hidden = !p.hidden; if (!p.hidden) p.querySelector('textarea').focus(); } else openAssistant(); };
 }
