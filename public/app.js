@@ -128,12 +128,12 @@ function productCard(p) {
 /* ---------- Cart (stored in the browser) ---------- */
 const Cart = {
   get() { try { return JSON.parse(localStorage.getItem('bh_cart_v2')) || []; } catch { return []; } },
-  save(items) { try { localStorage.setItem('bh_cart_v2', JSON.stringify(items)); } catch {} renderCartCount(); },
+  save(items) { let ok = true; try { localStorage.setItem('bh_cart_v2', JSON.stringify(items)); } catch { ok = false; } renderCartCount(); return ok; },
   add(variantId, qty = 1) {
     const items = Cart.get();
     const row = items.find((i) => i.variantId === variantId);
     row ? (row.qty += qty) : items.push({ variantId, qty });
-    Cart.save(items);
+    if (!Cart.save(items)) return toast('Your browser is blocking site storage (private mode or cookies turned off), so the cart can’t be saved. Please allow cookies for this site, or call us on <a href="tel:1300242799">1300 242 799</a> to order.');
     toast('Added to cart <a href="/cart">View cart →</a>');
   },
   set(variantId, qty) { Cart.save(Cart.get().map((i) => (i.variantId === variantId ? { ...i, qty } : i)).filter((i) => i.qty > 0)); },
@@ -149,7 +149,7 @@ function toast(html) {
   let t = document.querySelector('.toast');
   if (!t) { t = document.createElement('div'); t.className = 'toast'; document.body.appendChild(t); }
   t.innerHTML = html; t.classList.add('show');
-  clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), 2500);
+  clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), html.length > 120 ? 9000 : 2500);
 }
 
 /* ---------- Header / footer ---------- */
