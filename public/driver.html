@@ -65,7 +65,10 @@ let date = qs('date') || syd(), data = null, packData = null, view = location.ha
 const splitNote = (d) => { const i = String(d).indexOf(' — NOTE: '); return i < 0 ? [String(d), ''] : [String(d).slice(0, i), String(d).slice(i + 9)]; };
 const mapsTo = (addr) => 'https://www.google.com/maps/dir/?api=1&travelmode=driving&destination=' + encodeURIComponent(addr);
 const readJSON = (k, dflt) => { try { return JSON.parse(localStorage.getItem(k)) ?? dflt; } catch { return dflt; } };
-const writeJSON = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
+const writeJSON = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch { return false; } };
+// Saved copies of past days' runs are only needed for about a week; clear older ones so the phone's storage doesn't fill up.
+try { const cut = new Date(Date.now() - 8 * 864e5).toISOString().slice(0, 10);
+  Object.keys(localStorage).filter((k) => /^bh_run_\d{4}-\d\d-\d\d$/.test(k) && k.slice(7) < cut).forEach((k) => localStorage.removeItem(k)); } catch {}
 const hm = (t) => new Date(t).toLocaleTimeString('en-AU', { timeZone: 'Australia/Sydney', hour: 'numeric', minute: '2-digit' });
 const dur = (a, b) => { const m = Math.max(0, Math.round((new Date(b) - new Date(a)) / 60000)); return m < 60 ? m + ' min' : Math.floor(m / 60) + 'h ' + String(m % 60).padStart(2, '0') + 'm'; };
 const fmtDay = (d) => new Date(d + 'T00:00').toLocaleDateString('en-AU', { weekday: 'short', day: 'numeric', month: 'short' });
@@ -83,9 +86,24 @@ function routeLinks(stops, warehouse) {
 
 async function start() {
   const s = await Auth.session();
-  if (!s) return renderLogin(root, { title: 'Driver login', intro: 'Log in with your username (or email) and password.', onDone: start });
+  if (!s) {
+    // Logged in before, but the login couldn't be renewed without signal: show the saved run instead of a login form that can't work.
+    const saved = readJSON('bh_run_' + date, null), hadLogin = (() => { try { return Object.keys(localStorage).some((k) => /^sb-.*-auth-token$/.test(k)); } catch { return false; } })();
+    if (saved && hadLogin) {
+      data = saved.data; offlineSince = saved.at; viewOnly = true; document.body.classList.add('view-only'); draw();
+      root.insertAdjacentHTML('afterbegin', '<div class="offline">📴 No signal to check your login. This is the run saved on the phone — it will reconnect when you have signal.</div>');
+      window.addEventListener('online', () => location.reload(), { once: true }); setTimeout(() => location.reload(), 60000);
+      return;
+    }
+    return renderLogin(root, { title: 'Driver login', intro: 'Log in with your username (or email) and password.', onDone: start });
+  }
   // Office logins get a view-only run: what's out, what's delivered and the packing lists. Only the driver taps.
-  try { const me = await Auth.profile(); viewOnly = !me || me.role !== 'driver'; } catch { viewOnly = readJSON('bh_view_only', false); }
+  // With no signal the role can't be checked, so use what this phone knew last time (not "office view").
+  try {
+    const { data: me, error } = await sb.from('profiles').select('role').eq('id', s.user.id).maybeSingle();
+    if (error && (!navigator.onLine || isNetErr(error))) viewOnly = readJSON('bh_view_only', false);
+    else viewOnly = !me || me.role !== 'driver';
+  } catch { viewOnly = readJSON('bh_view_only', false); }
   writeJSON('bh_view_only', viewOnly);
   document.body.classList.toggle('view-only', viewOnly);
   load();
@@ -137,6 +155,12 @@ async function loadShift() {
 function shiftHtml() {
   if (viewOnly || date !== syd()) return '';
   const on = shift && !shift.ended_at, today = shift && new Intl.DateTimeFormat('en-CA', { timeZone: 'Australia/Sydney' }).format(new Date(shift.started_at)) === syd();
+  if (on && !today && !shift.pending) {
+    // A shift left open from an earlier day: the database won't let the app close it, so the office enters the clock-off time.
+    const d = shift.work_date || new Intl.DateTimeFormat('en-CA', { timeZone: 'Australia/Sydney' }).format(new Date(shift.started_at));
+    const nice = new Date(d + 'T12:00:00Z').toLocaleDateString('en-AU', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });
+    return `<div class="shiftbar off">⚠️ Your shift from ${nice} was never clocked off — ask the office to enter the finish time. <button class="btn" id="clock-on">▶ Clock on for today</button></div>`;
+  }
   if (on) {
     // Nudge to clock off once every stop today is finished, or after closing time — so pay isn't left running overnight.
     const stops = (data && data.stops) || [], allBack = stops.length && stops.every((x) => x.tripReturnedAt || (x.delivered && !x.tripStartedAt));
@@ -164,7 +188,14 @@ function bindShift() {
 
 /* ---------- Updates that wait for signal (Delivered taps and packing ticks) ---------- */
 const queue = () => readJSON('bh_driver_queue', []);
-function enqueue(item) { writeJSON('bh_driver_queue', [...queue().filter((q) => !(q.kind === item.kind && q.id === item.id && (q.kind !== 'trip' || q.action === item.action))), { at: Date.now(), ...item }]); }
+// Packing ticks and sign-offs carry the full picture, so a newer one replaces an older one for the same order.
+// Shift and trip taps are steps in order (clock on, clock off; start, back) and are all kept.
+function enqueue(item) {
+  const replaces = (q) => (item.kind === 'pack' || item.kind === 'signoff') && q.kind === item.kind && q.id === item.id;
+  const ok = writeJSON('bh_driver_queue', [...queue().filter((q) => !replaces(q)), { at: Date.now(), ...item }]);
+  if (!ok) alert('This phone’s storage is full, so that update could NOT be saved. Please tell the office what you did (or free up space on the phone).');
+  return ok;
+}
 function applyQueue() {
   for (const q of queue()) {
     if (q.kind === 'shift') { const t = new Date(q.at).toISOString();
@@ -228,6 +259,12 @@ async function update(item, okMsg, reload = true) {
   if (viewOnly) return toast('Only the driver’s login can do this');
   item = { at: Date.now(), ...item };
   if (!navigator.onLine) { enqueue(item); applyQueue(); draw(); return toast('No signal — saved on the phone, it will send automatically'); }
+  if (queue().length) {
+    // Older taps are still waiting: send this one after them, in order (e.g. "start" before "back").
+    enqueue(item); applyQueue(); draw(); await flushQueue();
+    if (queue().length) return toast('Signal is patchy — saved on the phone, it will send automatically');
+    if (okMsg) toast(okMsg); if (reload) load(true); return true;
+  }
   const { error } = await send(item);
   if (isNetErr(error)) { enqueue(item); applyQueue(); draw(); return toast('No signal — saved on the phone, it will send automatically'); }
   if (error) { alert(friendlyError(error)); return false; }
@@ -246,12 +283,15 @@ function shrinkPhoto(file, max = 1280) {
     img.onerror = () => reject(new Error('That file isn’t a photo')); img.src = url;
   });
 }
+let photoBusy = false;
 function takePhoto(id, markDelivered) {
   const inp = document.createElement('input'); inp.type = 'file'; inp.accept = 'image/*'; inp.capture = 'environment';
   inp.onchange = async () => {
     const f = inp.files[0]; if (!f) return;
-    if (!navigator.onLine) { if (markDelivered) update({ kind: 'deliver', id, delivered: true }, null); return toast('No signal — marked delivered, but the photo couldn’t be sent. Tap “Add photo” later.'); }
-    toast('Sending photo…');
+    if (!navigator.onLine) { if (markDelivered) { update({ kind: 'deliver', id, delivered: true }, null); return toast('No signal — marked delivered, but the photo couldn’t be sent. Tap “Add photo” later.'); }
+      return toast('No signal — the photo couldn’t be sent. Tap “Add photo” again when you have signal.'); }
+    if (photoBusy) return toast('Still sending the last photo…');
+    photoBusy = true; toast('Sending photo…');
     try {
       const blob = await shrinkPhoto(f), path = `${date}/${id.replace(/[^A-Za-z0-9._:-]/g, '_').slice(0, 100)}-${Date.now()}.jpg`;
       const up = await sb.storage.from('deliveries').upload(path, blob, { contentType: 'image/jpeg' });
@@ -262,7 +302,7 @@ function takePhoto(id, markDelivered) {
     } catch (e) {
       if (markDelivered) update({ kind: 'deliver', id, delivered: true }, null);
       alert('The photo didn’t send (' + (e.message || e) + ').' + (markDelivered ? ' The delivery is still marked delivered — tap “Add photo” to try again.' : ''));
-    }
+    } finally { photoBusy = false; }
   };
   inp.click();
 }
@@ -297,9 +337,12 @@ function drawSignoff() {
     <button class="btn block" id="sg-ok" style="padding:14px;font-size:17px">✅ Confirm received</button>
   </div>`;
   const pad = root.querySelector('#sg-pad'), ctx = pad.getContext('2d'), ratio = window.devicePixelRatio || 1;
-  pad.width = pad.clientWidth * ratio; pad.height = pad.clientHeight * ratio; ctx.scale(ratio, ratio);
-  ctx.lineWidth = 2.5; ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.strokeStyle = '#111';
-  let drawing = false, inked = 0;
+  let drawing = false, inked = 0, padW = 0;
+  const sizePad = () => { padW = pad.clientWidth; pad.width = pad.clientWidth * ratio; pad.height = pad.clientHeight * ratio; ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+    ctx.lineWidth = 2.5; ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.strokeStyle = '#111'; inked = 0; };
+  sizePad();
+  // Turning the phone changes the box size; the old ink would no longer line up, so start the signature again.
+  window.onresize = () => { if (!document.body.contains(pad) || pad.clientWidth === padW) return; sizePad(); const e = root.querySelector('#sg-err'); if (e) e.textContent = 'The screen turned — please sign again.'; };
   const pt = (e) => { const r = pad.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
   pad.onpointerdown = (e) => { drawing = true; try { pad.setPointerCapture(e.pointerId); } catch {} const [x, y] = pt(e); ctx.beginPath(); ctx.moveTo(x, y); };
   pad.onpointermove = (e) => { if (!drawing) return; const [x, y] = pt(e); ctx.lineTo(x, y); ctx.stroke(); inked++; };
@@ -311,7 +354,8 @@ function drawSignoff() {
   boxes.forEach((b) => b.onchange = refresh); refresh();
   root.querySelector('#sg-all').onclick = () => { boxes.forEach((b) => b.checked = true); refresh(); };
   root.querySelector('#sg-back').onclick = () => { signing = null; draw(); };
-  root.querySelector('#sg-ok').onclick = async () => {
+  const okBtn = root.querySelector('#sg-ok');
+  okBtn.onclick = async () => {
     const err = root.querySelector('#sg-err'), name = root.querySelector('#sg-name').value.trim(), note = root.querySelector('#sg-note').value.trim();
     const got = boxes.map((b) => b.checked);
     if (name.length < 2) return err.textContent = 'Please type your name.';
@@ -320,13 +364,13 @@ function drawSignoff() {
     // White background, at most 600px wide, so the image is small and prints well.
     const out = document.createElement('canvas'), k = Math.min(1, 600 / pad.width); out.width = Math.round(pad.width * k); out.height = Math.round(pad.height * k);
     const o2 = out.getContext('2d'); o2.fillStyle = '#fff'; o2.fillRect(0, 0, out.width, out.height); o2.drawImage(pad, 0, 0, out.width, out.height);
-    root.querySelector('#sg-ok').disabled = true;
-    signing = null;
+    if (okBtn.disabled) return; // double tap
+    okBtn.disabled = true; // the run is not redrawn under the customer while this saves (signing stays set)
     const ok = await update({ kind: 'signoff', id: s.id, items: s.items.map((it, n) => ({ quantity: it.quantity, description: it.description, received: got[n] })), name, note, sig: out.toDataURL('image/png') },
       'Signed — thank you! Please hand the phone back to the driver.');
     // Not saved (e.g. the office already closed this order): stay on the signing screen so nothing is lost.
-    if (ok === false) { signing = s.id; root.querySelector('#sg-ok').disabled = false; err.textContent = 'Not saved — see the message, then try again or press Back.'; return; }
-    scrollTo(0, 0);
+    if (ok === false) { okBtn.disabled = false; err.textContent = 'Not saved — see the message, then try again or press Back.'; return; }
+    signing = null; window.onresize = null; draw(); scrollTo(0, 0);
   };
 }
 
@@ -380,7 +424,7 @@ function drawRun() {
   });
   root.querySelectorAll('[data-start-group]').forEach((b) => b.onclick = async () => {
     await clockOnFirst();
-    const g = groupOf(b.dataset.startGroup).filter((x) => !x.delivered && !(x.tripStartedAt && !x.tripReturnedAt));
+    const g = groupOf(b.dataset.startGroup).filter((x) => !x.delivered && !x.tripReturnedAt && !(x.tripStartedAt && !x.tripReturnedAt));
     const at = Date.now();
     await sendAll(g.map((x) => ({ kind: 'trip', action: 'start', id: x.id, at })), `Trip started with ${g.length} deliveries — drive safe`);
   });
