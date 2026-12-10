@@ -2,7 +2,7 @@
   "_about": "Corrections applied on top of data/catalog.json when the server starts (survive re-imports from Shopify). Sources: Dropbox /Office Stationary/Website improvement task.",
   "products": {
     "aluminium-slat": {
-      "appendDescription": "<p><strong>Profile:</strong> 65mm × 16mm</p>"
+      "description": "<p>Aluminium slats for screens, fences and gates in Black, Cream, Grey, Surfmist, Wood and Monument. Use with Aluminium Slat Accessories (channels, caps, brackets and rivets).</p>"
     },
     "silicon-clear": {
       "description": "<p>NET: 300ml per bottle. Sold individually or by the box of 24.</p><p><strong>Box pricing (inc GST):</strong></p><ul><li>1 box: 10% off – $118.80 per box ($4.95 each)</li><li>2–9 boxes: 20% off – $105.60 per box ($4.40 each)</li><li>10 boxes or more: 30% off – $92.40 per box ($3.85 each)</li></ul><p>The box discount is applied automatically in your cart. For 10+ boxes, ask our office about free delivery within 50 km of Sydney.</p>",
@@ -36,7 +36,8 @@
     "plastic-post-foot-90-90": {
       "categories": [
         "structural-product"
-      ]
+      ],
+      "description": "<p>Plastic foot for 90×90 posts.</p><p>Not sure which you need? Call us on 1300 242 799 or bring your plans to our Auburn store.</p>"
     },
     "insulated-pir-roof-panel-10-off-automatically-applied-when-check-out": {
       "title": "Insulated PIR Roof Panel"
@@ -46,31 +47,68 @@
       "appendDescription": "<p><strong>Ordering more than 20 panels?</strong> Call us on 1300 242 799 for pricing.</p>"
     },
     "wpc-decking": {
-      "title": "3D Wood & Plastic Composite (WPC) Decking"
+      "title": "3D Wood & Plastic Composite (WPC) Decking",
+      "description": "<p>Wood &amp; plastic composite (WPC) decking boards with a 3D wood-look profile, in Shallow Coffee, American Teak, Sand Grey and Shale Grey.</p><p><strong>Length:</strong> 5.4m per board.</p><p>See our <a href=\"/installation-guides/decking\">decking installation guide</a> before you start.</p><p>Not sure which you need? Call us on 1300 242 799 or bring your plans to our Auburn store.</p>"
     },
     "insulated-pir-panel": {
       "title": "Insulated PIR Internal Wall Panel"
     },
     "gazabo": {
-      "title": "Gazebo"
+      "title": "Gazebo",
+      "description": "<p>Black gazebo frame kit in two sizes: 1.9m × 2.3m and 1.9m × 3.8m.</p><p>Not sure which you need? Call us on 1300 242 799 or bring your plans to our Auburn store.</p>"
     },
     "aluminium-bracket": {
       "title": "Galvanised Steel Bracket"
     },
     "aluminium-corner-bracket": {
-      "title": "Galvanised Steel Corner Bracket"
+      "title": "Galvanised Steel Corner Bracket",
+      "description": "<p>Galvanised steel corner brackets for joining beams at a corner, sized to suit 50×100 and 50×150 beams. Available in Black, Surfmist, Cream, Grey and Monument to match your frame.</p><p><strong>Sizes:</strong> 50×100×1.8mm, 50×150×1.8mm</p><p>Not sure which you need? Call us on 1300 242 799 or bring your plans to our Auburn store.</p>"
     },
     "post-holder": {
-      "title": "Galvanised Steel Post Holder"
+      "title": "Galvanised Steel Post Holder",
+      "description": "<p>Galvanised steel post holders (stirrups) to fix square posts, in 50×50, 75×75, 90×90 and 150×150 sizes.</p><p><strong>Sizes:</strong> 50×50×2.6mm, 75×75×2mm, 90×90×3mm, 150×150×2.9mm</p>"
     },
     "gable-bracket": {
-      "title": "Galvanised Steel Gable Bracket"
+      "title": "Galvanised Steel Gable Bracket",
+      "description": "<p>135° galvanised steel gable bracket for the peak of a gable roof frame, in Black, Cream, Grey and Surfmist.</p><p><strong>Size:</strong> 135° × 2.2mm</p>"
     },
     "angle-bracket": {
-      "title": "Galvanised Steel Angle Bracket"
+      "title": "Galvanised Steel Angle Bracket",
+      "description": "<p>Galvanised steel angle bracket for fixing 50×100 beams, in Black, Cream, Grey and White.</p><p><strong>Size:</strong> 50×100×1.7mm</p>"
     },
     "down-pipe-accessories": {
-      "title": "Downpipe & Accessories"
+      "title": "Downpipe & Accessories",
+      "description": "<p>Downpipes and fittings: 90mm round PVC downpipe with elbows and junctions, and 50/100 rectangular Colorbond downpipe (1.8m, 2.4m, 3.6m) with nozzles, offsets and astragals. Available in a range of Colorbond colours, white and galvanised.</p><p>Not sure which you need? Call us on 1300 242 799 or bring your plans to our Auburn store.</p>"
+    },
+    "cladding-wall": {
+      "description": "<p>Cladding wall panels in timber, brick and stone looks — Wooden Grey, Wooden White, Wooden Look, Rand Grey, Red Brick, Yellow Brick and Striped Stone (Grey, Cream, Ink). Matching starts, corners and finishing trims are in Cladding Wall Accessories.</p><p><strong>Coverage width:</strong> 380mm · <strong>Thickness:</strong> 16mm · <strong>Lengths:</strong> 3.8m, 5.8m</p><p>See our <a href=\"/installation-guides/cladding\">cladding installation guide</a>.</p>"
+    },
+    "insulated-eps-door-accessories": {
+      "description": "<p>Parts for doors in insulated EPS panel walls and cool rooms: swing-door jambs (50mm and 75mm, 6m, Surfmist), door rubber seal (10m roll), and sliding-door J-track, flat bar, wheel assembly and two-finger door gasket.</p><p>Not sure which you need? Call us on 1300 242 799 or bring your plans to our Auburn store.</p>"
+    },
+    "cladding-wall-accessories": {
+      "description": "<p>Trims to finish a Cladding Wall install: aluminium start (6m), aluminium corner (3m), invisible start (3m) and top finish pair (6m).</p><p>See our <a href=\"/installation-guides/cladding\">cladding installation guide</a>.</p>"
+    },
+    "twinwall-accessories": {
+      "description": "<p>Everything to install twinwall polycarbonate roofing: H joiners and U-shape end caps, all-purpose joiners and rubber, breather tape, screws and washers for metal (SDS) or timber (HXT) framing. Joiners come in Clear, Mill Finish, Cream, Surfmist, Grey, Black and Monument.</p><p>See our <a href=\"/installation-guides/twin-wall-polycarbonate\">twinwall polycarbonate installation guide</a>.</p>"
+    },
+    "solid-polycarbonate-accessories": {
+      "description": "<p>Joiners, rubber seals and screws for solid polycarbonate sheet roofing, including solid PC joiners (Grey, Cream, White) and all-purpose joiners (Black, Cream, White) with matching rubber.</p><p>See our <a href=\"/installation-guides/solid-polycarbonate\">solid polycarbonate installation guide</a>.</p>"
+    },
+    "single-polycarbonate-roofing-sheet-accessories": {
+      "description": "<p>Flashing, receiving channel and nail washers for corrugated (profile) polycarbonate roofing sheets, for metal (SDS) or timber (HXT) framing.</p><p>Colorbond colour flashing is made to order.</p><p>See our <a href=\"/installation-guides/profile-polycarbonate-roofing\">profile polycarbonate roofing installation guide</a>.</p>"
+    },
+    "aluminium-slat-accessories": {
+      "description": "<p>Channels, caps, louvre brackets, pop rivets and gate corners for building aluminium slat screens, fences and gates. Colours to match our Aluminium Slats.</p>"
+    },
+    "plastic-end-cap": {
+      "description": "<p>Black plastic end caps to neatly finish the open ends of beams and posts. Sizes: 40×80, 50×50, 50×100, 50×150, 75×75 and 90×90.</p>"
+    },
+    "aluminium-arch-beam": {
+      "description": "<p>Pre-curved 50mm × 100mm aluminium arch beam for arched carports, patios and pergolas. Lengths 5.4m and 7.2m with a 1.2m rise, or 7.2m with a 700mm rise; in Black, Surfmist, Cream and Grey.</p><p>Not sure which you need? Call us on 1300 242 799 or bring your plans to our Auburn store.</p>"
+    },
+    "roof-bracket": {
+      "description": "<p>Roof bracket for fixing patio, carport or verandah roof beams.</p><p>Not sure which you need? Call us on 1300 242 799 or bring your plans to our Auburn store.</p>"
     }
   },
   "optionNames": {
