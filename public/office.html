@@ -171,7 +171,7 @@ async function renderOrders({ quiet = false } = {}) {
   tab.innerHTML = `
     <div class="toolbar">
       <div class="chips" id="o-filter" style="margin:0">
-        ${chip('active', 'To do')}${chip('pickup', 'Pick-ups')}${chip('delivery', 'Deliveries')}${chip('today', `Today’s deliveries (${todays.length})`)}${chip('done', 'Completed')}${chip('myob', `Not in MYOB yet (${orders.filter((o) => !o.cancelled && !inMyob(o)).length})`)}${chip('all', 'All')}
+        ${chip('active', 'To do')}${chip('pickup', 'Pick-ups')}${chip('delivery', 'Deliveries')}${chip('today', `Today’s deliveries (${todays.length})`)}${chip('done', 'Completed')}${chip('myob', `Not in MYOB yet (${orders.filter((o) => st(o) !== 'cancelled' && !inMyob(o)).length})`)}${chip('all', 'All')}
       </div>
       <button class="btn" id="print-today" ${todays.length ? '' : 'disabled'}>🖨 Print today’s deliveries (${todays.length})</button>
       <a class="btn ghost" href="/driver" target="_blank" rel="noopener">🚚 Driver’s run sheet</a>
@@ -203,7 +203,7 @@ async function renderOrders({ quiet = false } = {}) {
       if (orderFilter === 'delivery') return o.fulfilment === 'delivery' && ['new', 'packed'].includes(s);
       if (orderFilter === 'today') return todays.includes(o);
       if (orderFilter === 'done') return ['collected', 'delivered', 'cancelled'].includes(s);
-      if (orderFilter === 'myob') return !o.cancelled && !inMyob(o);
+      if (orderFilter === 'myob') return st(o) !== 'cancelled' && !inMyob(o);
       return true;
     });
     document.getElementById('o-rows').innerHTML = list.map((o) => {
@@ -1687,6 +1687,8 @@ async function copyText(t) {
 
 async function openNewOrder(prefill = {}) {
   if (prefill instanceof Event) prefill = {};
+  // The dashboard stays open all day: reload prices/promotions if the copy we have is more than 5 minutes old.
+  if (Date.now() - (window.__catAt || 0) > 5 * 60 * 1000) { _catalog = null; _catalogP = null; window.__catAt = Date.now(); }
   const cat = await getCatalog();
   const index = [];
   for (const p of cat.products) for (const v of p.variants) {
@@ -1860,10 +1862,17 @@ async function openNewOrder(prefill = {}) {
   bg.querySelectorAll('[name=no-ful]').forEach((r) => r.onchange = () => {
     const d = bg.querySelector('[name=no-ful]:checked').value === 'delivery';
     $('#no-del').hidden = !d; $('#no-address').required = d; $('#no-postcode').required = d; $('#no-suburb').required = d;
+    // Switching to pick-up takes the delivery charge off (it would otherwise stay on the order unnoticed).
+    if (!d && lines.some((l) => l.isDelivery)) {
+      for (let i = lines.length - 1; i >= 0; i--) if (lines[i].isDelivery) lines.splice(i, 1);
+      drawLines(); toast('Delivery charge removed — this order is now a pick-up');
+    }
   });
   const fullAddress = () => [$('#no-address').value.trim(), [$('#no-suburb').value.trim(), $('#no-postcode').value.trim() ? 'NSW ' + $('#no-postcode').value.trim() : ''].filter(Boolean).join(' ')].filter(Boolean).join(', ');
   // Delivery fee from Big Hands' delivery rules, added (or updated) as one line on the order.
+  const isDel = () => bg.querySelector('[name=no-ful]:checked').value === 'delivery';
   const calcDelivery = async () => {
+    if (!isDel()) return; // e.g. the postcode box losing focus as staff click "Pick up"
     const pc = $('#no-postcode').value.trim(), msg = $('#no-delmsg');
     if (!/^\d{4}$/.test(pc)) { msg.textContent = 'Enter a 4-digit postcode.'; return; }
     msg.textContent = 'Calculating…';
@@ -1872,6 +1881,7 @@ async function openNewOrder(prefill = {}) {
         body: JSON.stringify({ postcode: pc, truck: $('#no-truck').value, items: lines.filter((l) => l.variantId).map((l) => ({ variantId: l.variantId, qty: l.qty })) }) });
       const q = await res.json();
       if (!res.ok) throw new Error(q.error || 'Could not calculate delivery');
+      if (!isDel()) return; // switched to pick-up while we were calculating
       $('#no-suburbs').innerHTML = q.suburbs.map((x) => `<option value="${esc(x)}">`).join('');
       if (!$('#no-suburb').value && q.suburbs.length === 1) $('#no-suburb').value = q.suburbs[0];
       const how = { crane: ' (crane truck)', factory: ' (factory direct)' }[q.truck] || '';
@@ -1919,7 +1929,8 @@ async function openNewOrder(prefill = {}) {
     bg.querySelectorAll('[data-note]').forEach((el) => el.oninput = () => { lines[+el.dataset.note].note = el.value; });
     // Typing in a price or quantity only updates the totals (no redraw, so the cursor stays put).
     // A price typed by staff is kept; otherwise bulk tiers set the price from the quantity.
-    bg.querySelectorAll('[data-price]').forEach((el) => el.oninput = () => { const l = lines[+el.dataset.price]; l.price = el.value; l.manual = true; updateTotals(); });
+    bg.querySelectorAll('[data-price]').forEach((el) => { el.oninput = () => { const l = lines[+el.dataset.price]; l.price = el.value; l.manual = true; updateTotals(); };
+      el.onchange = () => { if (el.value !== '' && Number(el.value) >= 0) { el.value = String(Math.round(Number(el.value) * 100) / 100); lines[+el.dataset.price].price = el.value; updateTotals(); } }; }); // whole cents, like the invoice
     bg.querySelectorAll('[data-qty]').forEach((el) => el.oninput = () => {
       const i = +el.dataset.qty, l = lines[i]; l.qty = Math.max(1, parseInt(el.value) || 1);
       repriceLines();
@@ -1943,7 +1954,8 @@ async function openNewOrder(prefill = {}) {
       e.preventDefault(); const h = hits[+a.dataset.hit];
       const existing = lines.find((l) => l.variantId === h.variantId);
       if (existing) existing.qty++;
-      else lines.push({ variantId: h.variantId, description: h.label, price: h.price, base: h.regular, promo: h.promo, tiers: h.tiers, qty: 1, note: '' });
+      else lines.push(h.price > 0 ? { variantId: h.variantId, description: h.label, price: h.price, base: h.regular, promo: h.promo, tiers: h.tiers, qty: 1, note: '' }
+        : { variantId: h.variantId, description: h.label, price: '', qty: 1, note: '', manual: true }); // price on request: staff type the price
       repriceLines();
       drawLines(); $('#no-search').select();
     });
@@ -1955,7 +1967,7 @@ async function openNewOrder(prefill = {}) {
       lines.length = 0;
       for (const it of a.items) {
         const hit = it.variant_id && index.find((x) => String(x.variantId) === String(it.variant_id));
-        lines.push(hit ? { variantId: hit.variantId, description: hit.label, price: it.price > 0 ? it.price : hit.price, base: hit.regular, promo: hit.promo, tiers: hit.tiers, qty: it.qty, note: it.note || '', manual: it.price > 0 }
+        lines.push(hit ? { variantId: hit.variantId, description: hit.label, price: it.price > 0 ? it.price : hit.price > 0 ? hit.price : '', base: hit.regular, promo: hit.promo, tiers: hit.tiers, qty: it.qty, note: it.note || '', manual: it.price > 0 || !(hit.price > 0) }
           : { description: it.description, price: it.price > 0 ? it.price : '', qty: it.qty, note: it.note || '', manual: true, isDelivery: /^Delivery( \([^)]*\))? – /.test(it.description || '') });
       }
     }
@@ -1989,7 +2001,7 @@ async function openNewOrder(prefill = {}) {
       const s = await Auth.session();
       const res = await fetch('/api/office/orders', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + s.access_token },
         body: JSON.stringify({ channel: orderType, name: $('#no-name').value, phone: $('#no-phone').value, email: $('#no-email').value,
-          fulfilment, address: fullAddress(), notes: $('#no-notes').value, payment, paidMethod: $('#no-method').value,
+          fulfilment, address: fulfilment === 'delivery' ? fullAddress() : '', notes: $('#no-notes').value, payment, paidMethod: $('#no-method').value,
           items: lines.map((l) => l.variantId ? { variantId: l.variantId, qty: l.qty, price: l.price, note: l.note || '' } : { description: l.description, price: l.price, qty: l.qty, note: l.note || '' }) }) });
       const out = await res.json();
       if (!res.ok) throw new Error(out.error || 'Could not create the order');
@@ -2028,16 +2040,17 @@ async function openNewOrder(prefill = {}) {
       if (o.editable === 'replace') {
         const s = await Auth.session();
         const res = await fetch('/api/office/order/' + encodeURIComponent(o.id) + '/replace', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + s.access_token },
-          body: JSON.stringify({ fulfilment, address: fullAddress(), notes: $('#no-notes').value,
+          body: JSON.stringify({ fulfilment, address: fulfilment === 'delivery' ? fullAddress() : '', notes: $('#no-notes').value,
             items: lines.map((l) => l.variantId ? { variantId: l.variantId, qty: l.qty, price: l.price, note: l.note || '' } : { description: l.description, price: l.price, qty: l.qty, note: l.note || '' }) }) });
         const out = await res.json();
         if (!res.ok) throw new Error(out.error || 'Could not save the changes');
         const old = statusById[o.id] || {};
         // Carry the booking over to the new order number (time slot, MYOB link, printed, "not a double").
-        const moved = !!date && date !== (old.delivery_date || null);
+        const moved = date !== (old.delivery_date || null); // new day, cleared, or switched to pick-up
         const keep = {}; for (const k of ['delivery_window_start', 'delivery_window_end', 'notice_sent_at', 'myob_entered_at', 'myob_ref', 'printed_at', 'dup_ok', 'packed_at', 'packed_items', 'packed_by', 'packing_note']) if (old[k] != null) keep[k] = old[k];
         if (moved) { keep.delivery_window_start = null; keep.delivery_window_end = null; keep.notice_sent_at = null; }
-        await saveStatus(out.id, { ...keep, status: old.status || 'new', delivery_date: date || old.delivery_date || null, staff_note: old.staff_note || null });
+        await saveStatus(out.id, { ...keep, status: old.status || 'new', delivery_date: date, staff_note: old.staff_note || null });
+        if (statusById[o.id]) await saveStatus(o.id, { status: 'cancelled' }); // the old (voided) invoice's booking is now on the new number
         html = `<h2 style="margin-top:0">Order updated ✅</h2><p>New order number <strong>#${esc(out.reference)}</strong> (replaces #${esc(o.reference)}). Total <strong>${money(out.total)}</strong>${Math.abs(out.total - out.oldTotal) >= 0.01 ? ` (was ${money(out.oldTotal)})` : ''}.</p>
           ${out.payUrl ? '<p>The customer has been emailed the updated payment link.</p>' : ''}`;
       } else {

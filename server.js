@@ -1056,7 +1056,7 @@ async function deskOrders(req) {
   // fetch those by id so they never drop off the run, packing list or schedule.
   if (req) try {
     const have = new Set(orders.map((o) => o.id));
-    const open = await sbAsUser(req, `order_status?select=order_id&or=(status.is.null,status.not.in.(delivered,collected,cancelled))&order_id=not.like.cal:*&limit=200`);
+    const open = await sbAsUser(req, `order_status?select=order_id&or=(status.is.null,status.not.in.(delivered,collected,cancelled))&order_id=not.like.cal:*&order=updated_at.desc.nullslast&limit=200`);
     const missing = [...new Set(open.map((r) => r.order_id))].filter((id) => !have.has(id) && /^(cs|in)_[A-Za-z0-9_]+$/.test(id)).slice(0, 60);
     const more = await Promise.all(missing.map(async (id) => {
       try {
