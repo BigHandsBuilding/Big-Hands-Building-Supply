@@ -133,6 +133,10 @@ function readCart(body, promos) {
   for (const l of withPromo) if (l.promo) promoQty[l.promo.id] = (promoQty[l.promo.id] || 0) + l.quantity;
   const lines = withPromo.map((l) => ({ ...l, promoQty: l.promo ? promoQty[l.promo.id] : l.quantity, unit: unitPrice(l.variant, l.quantity, l.promo, l.promo ? promoQty[l.promo.id] : l.quantity) }));
   if (!lines.length) return { error: 'Your cart is empty.' };
+  // A sale ended (or prices changed) while the customer had the cart open: never charge more than they were shown.
+  const shown = Number(body && body.shownItemsTotal), charged = lines.reduce((s, l) => s + l.unit * l.quantity, 0);
+  if (body && body.shownItemsTotal != null && Number.isFinite(shown) && charged > shown + 0.01)
+    return { pricesChanged: true, error: `Prices have changed since you opened your cart (items now ${'$' + charged.toFixed(2)}, not ${'$' + shown.toFixed(2)}) — please check the updated cart and try again.` };
   if (lines.some((l) => l.quantity > 9999)) return { error: 'Quantity too large — please call us for bulk orders.' };
   return { lines };
 }
@@ -171,7 +175,7 @@ app.post('/api/delivery-quote', async (req, res) => {
 app.post('/api/checkout', async (req, res) => {
   if (!stripe) return res.status(503).json({ error: 'Online payment is not configured yet.' });
   const cart = readCart(req.body, await activePromotions());
-  if (cart.error) return res.status(400).json({ error: cart.error });
+  if (cart.error) return res.status(cart.pricesChanged ? 409 : 400).json({ error: cart.error, pricesChanged: !!cart.pricesChanged });
   const d = deliveryFor(req.body, cart.lines);
   if (d.error) return res.status(400).json({ error: d.error });
   if (d.fulfilment === 'delivery' && !d.quote.payOnline) {
@@ -267,7 +271,7 @@ app.post('/api/order-in-person', async (req, res) => {
   if (b.website || b.hp_x9) return res.status(400).json({ error: 'Could not place order.' }); // spam trap field
   if (tooManyOrders(req)) return res.status(429).json({ error: 'Too many orders from this connection. Please call us on 1300 242 799.' });
   const cart = readCart(b, await activePromotions());
-  if (cart.error) return res.status(400).json({ error: cart.error });
+  if (cart.error) return res.status(cart.pricesChanged ? 409 : 400).json({ error: cart.error, pricesChanged: !!cart.pricesChanged });
   // Emails are stored in lower case: Stripe's email search is case-sensitive and "My orders" looks them up in lower case.
   const name = clean(b.name, 100), email = clean(b.email, 200).toLowerCase(), phone = clean(b.phone, 40);
   const d = deliveryFor(b, cart.lines);

@@ -59,6 +59,7 @@ async function render() {
     return `<div class="muted">🏷 ${esc(pr.name)}: add ${next.min - r.pq} more ${esc(pr.unit || 'items')} from this deal for ${next.percent}% off</div>`; };
   const problems = rows.filter((r) => !r.variant.available || !(r.variant.price > 0));
   const itemsTotal = rows.reduce((s, r) => s + r.unit * r.qty, 0);
+  shownItemsTotal = itemsTotal;
   const deliveryKnown = fulfilment === 'delivery' && quote && quote.payOnline;
   const total = itemsTotal + (deliveryKnown ? quote.fee : 0);
   const canPayOnline = stripeEnabled && !problems.length && (fulfilment === 'pickup' || deliveryKnown);
@@ -166,7 +167,11 @@ window.addEventListener('pageshow', (e) => { if (e.persisted) render(); });
 
 // One key per visit: if the connection drops and the customer presses the button again, Stripe won't make a second invoice.
 const orderKey = (crypto.randomUUID ? crypto.randomUUID() : String(Math.random()).slice(2) + Date.now());
-const orderBody = () => ({ items: Cart.get(), fulfilment, postcode, suburb });
+// The items total the customer was shown: if a sale ended while the cart was open, the server says so instead of charging more.
+let shownItemsTotal = null;
+const orderBody = () => ({ items: Cart.get(), fulfilment, postcode, suburb, shownItemsTotal });
+// Prices changed since the page loaded: fetch them again and redraw so the customer sees the new total before paying.
+const refreshPrices = async (data) => { if (!data || !data.pricesChanged) return; _catalog = null; _catalogP = null; await render(); };
 
 async function checkout() {
   const btn = document.getElementById('checkout');
@@ -176,7 +181,7 @@ async function checkout() {
     let auth = {}; try { const k = Object.keys(localStorage).find((x) => /^sb-.*-auth-token$/.test(x)); const t = k && JSON.parse(localStorage.getItem(k)).access_token; if (t) auth = { Authorization: 'Bearer ' + t }; } catch {}
     const res = await fetch('/api/checkout', { method: 'POST', headers: { 'Content-Type': 'application/json', ...auth }, body: JSON.stringify(orderBody()) });
     const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Checkout failed');
+    if (!res.ok) { await refreshPrices(data); throw new Error(data.error || 'Checkout failed'); }
     location.href = data.url;
   } catch (e) {
     document.getElementById('err').textContent = e.message;
@@ -193,7 +198,7 @@ async function placeInPersonOrder(e) {
     const data = Object.fromEntries(new FormData(e.target));
     const res = await fetch('/api/order-in-person', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...data, ...orderBody(), orderKey }) });
     const out = await res.json();
-    if (!res.ok) throw new Error(out.error || 'Could not place order');
+    if (!res.ok) { await refreshPrices(out); throw new Error(out.error || 'Could not place order'); }
     Cart.clear();
     location.href = `/order-placed?ref=${encodeURIComponent(out.reference)}&total=${out.total}&f=${out.fulfilment}${out.deliveryToConfirm ? '&dc=1' : ''}`;
   } catch (err) {
