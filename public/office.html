@@ -272,6 +272,8 @@ async function renderOrders({ quiet = false } = {}) {
 /* ================= Enquiries ================= */
 const ENQ = { new: 'New', in_progress: 'In progress', quoted: 'Quoted', won: 'Won', closed: 'Closed' };
 let enqFilter = 'open', enqSource = '';
+// Half-written replies, kept while the list redraws (saving another card, filters, the 60-second refresh).
+const enqDrafts = {};
 const SOURCE = { website: ['🌐', 'Website'], email: ['✉', 'Email'], gumtree: ['🟢', 'Gumtree'], sms: ['💬', 'Text'], phone: ['📞', 'Phone'] };
 // Reply link: opens the staff member's email with the right address, subject and the customer's message quoted.
 // Gumtree messages go back through Gumtree's relay address, which forwards to the buyer.
@@ -373,9 +375,9 @@ async function renderEnquiries({ quiet = false } = {}) {
   };
   const needsAction = rows.filter((r) => { const w = waiting(r); return w && w.act; });
   const sources = [...new Set(rows.map((r) => r.source || 'website'))];
-  const schip = (f, label) => `<a href="#" class="chip ${enqSource === f ? 'active' : ''}" data-s="${f}">${label}</a>`;
+  const schip = (f, label) => `<a href="#" class="chip ${enqSource === f ? 'active' : ''}" data-s="${esc(f)}">${esc(label)}</a>`;
   tab.innerHTML = `<div class="chips" id="e-filter">${chip('action', `Needs action (${needsAction.length})`)}${chip('open', `Open (${open.length})`)}${chip('new', 'New')}${chip('done', 'Won / closed')}${chip('all', 'All')}</div>
-    ${sources.length > 1 ? `<div class="chips" id="e-source">${schip('', 'Every source')}${sources.map((x) => schip(x, (SOURCE[x] || ['', x]).join(' '))).join('')}</div>` : ''}<div id="e-list"></div>
+    ${sources.length > 1 ? `<div class="chips" id="e-source">${schip('', 'Every source')}${sources.map((x) => schip(x, (Object.hasOwn(SOURCE, x) ? SOURCE[x] : ['', x]).join(' '))).join('')}</div>` : ''}<div id="e-list"></div>
     <p class="muted">Enquiries from the website’s Contact page, plus emails and Gumtree messages to info@ (brought in automatically every hour, 7am–5pm Mon–Sat). Click <strong>Reply</strong> to answer by email (Gumtree replies reach the buyer through Gumtree), then update the status so everyone can see where it’s up to.</p>`;
   const draw = () => {
     const list = rows.filter((r) => (!enqSource || (r.source || 'website') === enqSource) &&
@@ -396,7 +398,7 @@ async function renderEnquiries({ quiet = false } = {}) {
         <p style="white-space:pre-line;margin:0 0 10px">${esc(r.message)}</p>
         ${(msgs[r.id] || []).map((m) => `<div class="enq-msg ${m.direction}"><div class="muted" style="font-size:12px">${m.direction === 'out' ? `↩ ${m.kind === 'quote' ? 'Quote sent' : 'Reply sent'}${m.sent_by ? ' by ' + esc(m.sent_by) : ''}` : `✉ ${esc(r.name)} wrote`} · ${fmtWhen(m.created_at)}</div><div style="white-space:pre-line">${esc(m.body)}</div></div>`).join('')}
         <div class="enq-reply"><select data-tpl="${r.id}" style="margin-bottom:6px;font-size:13px"><option value="">⚡ Quick reply…</option>${Object.entries(QUICK_REPLIES).map(([k, t]) => `<option value="${k}">${esc(t.label)}</option>`).join('')}</select>
-          <textarea data-replybox="${r.id}" rows="3" maxlength="6000" placeholder="Write a reply to ${esc(String(r.name).split(' ')[0])}…"></textarea>
+          <textarea data-replybox="${r.id}" rows="3" maxlength="6000" placeholder="Write a reply to ${esc(String(r.name).split(' ')[0])}…">${esc(enqDrafts[r.id] || '')}</textarea>
           <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:6px">
             ${canSend ? `<button class="btn" style="padding:8px 14px;font-size:13px" data-send="${r.id}">Send reply</button>` : ''}
             <a class="btn ${canSend ? 'ghost' : ''}" style="padding:8px 14px;font-size:13px" href="${esc(replyLink(r))}" data-replied="${r.id}">↩ Reply in Outlook</a>
@@ -408,6 +410,8 @@ async function renderEnquiries({ quiet = false } = {}) {
           <button class="btn ghost" style="padding:8px 14px;font-size:13px" data-quote="${r.id}">Create quote / order</button>
         </div>
       </div>`).join('') || '<p>Nothing here.</p>';
+    document.querySelectorAll('[data-replybox]').forEach((el) => { el.oninput = () => { enqDrafts[el.dataset.replybox] = el.value; };
+      if (el.value) el.rows = Math.min(12, el.value.split('\n').length + 1); });
     const save = async (id, changes) => {
       const { error } = await sb.from('enquiries').update({ ...changes, updated_at: new Date().toISOString() }).eq('id', id);
       if (error) return alert(friendlyError(error));
@@ -423,7 +427,8 @@ async function renderEnquiries({ quiet = false } = {}) {
     document.querySelectorAll('[data-linkorder]').forEach((el) => el.onclick = async (e) => {
       e.preventDefault(); const [id, ref] = el.dataset.linkorder.split('|');
       const { error } = await sb.from('enquiries').update({ status: 'won', order_ref: ref, updated_at: new Date().toISOString() }).eq('id', +id);
-      if (error) return alert(friendlyError(error)); toast('Marked as ordered'); renderEnquiries({ quiet: true });
+      if (error) return alert(friendlyError(error)); toast('Marked as ordered');
+      const r = rows.find((x) => x.id === +id); if (r) Object.assign(r, { status: 'won', order_ref: ref }); updateBadges(); draw();
     });
     document.querySelectorAll('[data-tpl]').forEach((el) => el.onchange = () => {
       const r = rows.find((x) => x.id === +el.dataset.tpl), t = QUICK_REPLIES[el.value]; if (!t) return;
@@ -433,7 +438,7 @@ async function renderEnquiries({ quiet = false } = {}) {
         link: m ? `${location.origin}/product?handle=${encodeURIComponent(m.handle)}` : '' });
       const box = document.querySelector(`[data-replybox="${r.id}"]`);
       if (box.value.trim() && !confirm('Replace what you have typed with this quick reply?')) { el.value = ''; return; }
-      box.value = text; box.rows = Math.min(12, text.split('\n').length + 1); box.focus(); el.value = '';
+      box.value = text; enqDrafts[r.id] = text; box.rows = Math.min(12, text.split('\n').length + 1); box.focus(); el.value = '';
     });
     document.querySelectorAll('[data-send]').forEach((el) => el.onclick = async () => {
       const r = rows.find((x) => x.id === +el.dataset.send), box = document.querySelector(`[data-replybox="${r.id}"]`);
@@ -443,9 +448,10 @@ async function renderEnquiries({ quiet = false } = {}) {
         const s = await Auth.session();
         const res = await fetch(`/api/office/enquiries/${r.id}/reply`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + s.access_token }, body: JSON.stringify({ body }) });
         const out = await res.json(); if (!res.ok) throw new Error(out.error || 'Could not send');
-        (msgs[r.id] = msgs[r.id] || []).push(out.message);
+        if (out.message) (msgs[r.id] = msgs[r.id] || []).push(out.message);
+        delete enqDrafts[r.id];
         if (r.status === 'new') r.status = 'in_progress';
-        toast('Reply sent'); updateBadges(); draw();
+        toast(out.warning ? 'Reply sent — ' + out.warning : 'Reply sent'); updateBadges(); draw();
       } catch (err) { alert(friendlyError(err)); el.disabled = false; el.textContent = 'Send reply'; }
     });
     // Replying moves a new enquiry to "In progress" so others can see it's being handled.
@@ -628,6 +634,7 @@ async function renderTradies() {
     const email = document.getElementById('t-email').value.trim().toLowerCase();
     const existing = roles.find((r) => r.email === email);
     if (existing && existing.role === 'admin') return alert(`${email} is office staff. Remove them on the Staff tab first if they should be a tradie instead.`);
+    if (existing && existing.role === 'driver' && !confirm(`${email} is the delivery driver's login. Making it a tradie stops it working in the driver app. Continue?`)) return;
     const { error } = await sb.from('staff_roles').upsert({ email, role: 'tradie' });
     if (error) return alert(friendlyError(error));
     toast('Tradie added'); renderTradies();
@@ -1017,7 +1024,7 @@ async function renderDriverPay(host) {
   const calName = Object.fromEntries((cal || []).map((c) => ['cal:' + c.event_id, c.customer_name ? `${c.customer_name} (${c.subject})` : c.subject]));
   const tripName = (t) => calName[t.order_id] || (calName[t.order_id.split('#')[0]] && calName[t.order_id.split('#')[0]] + ' · drop ' + t.order_id.split('#')[1]) || ((typeof orders !== 'undefined' && orders.find((o) => o.id === t.order_id)) || {}).reference && '#' + orders.find((o) => o.id === t.order_id).reference || t.order_id.slice(-8);
   const rateSet = rates.hourly_rate != null && rates.delivery_fee != null;
-  const myShifts = shifts.filter((x) => x.driver_id === payDriver), myTrips = trips.filter((t) => (t.trip_driver || payDriver) === payDriver);
+  const myShifts = shifts.filter((x) => x.driver_id === payDriver), myTrips = trips.filter((t) => (t.trip_driver || (people.length === 1 ? payDriver : null)) === payDriver);
   const days = [...Array(7)].map((_, i) => addDays(payWeek, i));
   const totals = { shift: 0, brk: 0, trip: 0, wh: 0, del: 0, fail: 0, whPay: 0, delPay: 0 }, csvRows = [];
   const rowsHtml = days.map((day) => {
@@ -1359,7 +1366,11 @@ async function renderPromotions() {
     if (scope === 'categories' && !row.categories.length) return msg.textContent = 'Tick at least one category.';
     if (row.ends_on && row.ends_on < row.starts_on) return msg.textContent = 'The end date is before the start date.';
     if (scope === 'all' && !confirm(tiers ? `Apply these order-size discounts to everything in the shop?` : `Take ${row.percent}% off everything in the shop?`)) return;
+    const btn = $f('#pr-form button.btn:not([type=button])') || e.submitter;
+    if (btn && btn.disabled) return; // double click
+    if (btn) btn.disabled = true;
     const { error } = await sb.from('promotions').insert(row);
+    if (btn) btn.disabled = false;
     if (error) return msg.textContent = friendlyError(error);
     toast('Promotion saved — live on the website within a minute'); renderPromotions();
   };
@@ -1410,13 +1421,16 @@ async function renderGallery() {
       <input data-gcap="${p.id}" value="${esc(p.caption)}" maxlength="140" placeholder="Caption" style="width:100%;margin-top:4px">
       <p style="margin:6px 0 0;display:flex;gap:8px;flex-wrap:wrap"><button class="remove" data-gpub="${p.id}">${p.published ? 'Hide from website' : 'Show on website'}</button> <button class="remove" data-gdel="${p.id}">Delete</button></p></figure>`).join('')}</div>`;
   const $g = (s) => tab.querySelector(s);
+  let galleryDone = null;
   $g('#g-form').onsubmit = async (e) => {
     e.preventDefault();
-    const files = [...$g('#g-files').files], msg = $g('#g-msg'), btn = $g('#g-btn');
+    const all = [...$g('#g-files').files], msg = $g('#g-msg'), btn = $g('#g-btn');
+    // After a failed upload, pressing Upload again carries on from the photo that failed (no duplicates on the website).
+    const files = all.slice(galleryDone && galleryDone.list === all.map((f) => f.name + f.size).join('|') ? galleryDone.n : 0);
     btn.disabled = true; let done = 0;
     try {
       for (const f of files) {
-        msg.textContent = `Uploading ${done + 1} of ${files.length}…`;
+        msg.className = 'muted'; msg.textContent = `Uploading ${done + 1} of ${files.length}…`;
         const blob = await shrinkImage(f);
         const path = `${new Date().toISOString().slice(0, 10)}/${crypto.randomUUID()}.jpg`;
         const up = await sb.storage.from('gallery').upload(path, blob, { contentType: 'image/jpeg', upsert: false });
@@ -1425,8 +1439,12 @@ async function renderGallery() {
         if (error) throw error;
         done++;
       }
-      toast(`${done} photo${done === 1 ? '' : 's'} added`); renderGallery();
-    } catch (err) { msg.className = 'error'; msg.textContent = `Uploaded ${done} of ${files.length}. ${friendlyError(err)}`; btn.disabled = false; }
+      galleryDone = null; toast(`${done} photo${done === 1 ? '' : 's'} added`); renderGallery();
+    } catch (err) {
+      const key = all.map((f) => f.name + f.size).join('|');
+      galleryDone = { list: key, n: (galleryDone && galleryDone.list === key ? galleryDone.n : 0) + done };
+      msg.className = 'error'; msg.textContent = `Uploaded ${done} of ${files.length}. ${friendlyError(err)} Press Upload again to carry on with the rest.`; btn.disabled = false;
+    }
   };
   const save = async (id, patch) => { const { error } = await sb.from('gallery_photos').update(patch).eq('id', id); error ? alert(friendlyError(error)) : toast('Saved'); };
   tab.querySelectorAll('[data-gcat]').forEach((el) => el.onchange = () => save(+el.dataset.gcat, { category: el.value }));
@@ -1436,10 +1454,11 @@ async function renderGallery() {
     if (!confirm('Delete this photo from the website?')) return;
     const p = photos.find((x) => x.id === +b.dataset.gdel);
     // Photos stored with the website itself (path starting /img/) are just removed from the list.
-    const rm = p.path.startsWith('/') ? { error: null } : await sb.storage.from('gallery').remove([p.path]);
-    if (rm.error) return alert(friendlyError(rm.error));
+    // Remove it from the website first; a leftover file in storage is harmless, a listed photo with no file is not.
     const { error } = await sb.from('gallery_photos').delete().eq('id', p.id);
-    if (error) return alert(friendlyError(error)); toast('Deleted'); renderGallery();
+    if (error) return alert(friendlyError(error));
+    if (!p.path.startsWith('/')) await sb.storage.from('gallery').remove([p.path]).catch(() => {});
+    toast('Deleted'); renderGallery();
   });
 }
 

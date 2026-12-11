@@ -866,9 +866,16 @@ app.post('/api/office/enquiries/:id/reply', async (req, res) => {
     const subject = enq.subject ? (/^re:/i.test(enq.subject) ? enq.subject : 'Re: ' + enq.subject) : 'Re: Your enquiry – Big Hands Building Supplies';
     const { text, html } = mailer.replyEmail({ body, original: enq.message, when: fmtSydney(enq.created_at) });
     await mailer.send({ to, subject, text, html });
-    const [msg] = await sbAsUser(req, 'enquiry_messages', { method: 'POST', body: JSON.stringify({ enquiry_id: enq.id, direction: 'out', body }) });
-    if (enq.status === 'new') await sbAsUser(req, `enquiries?id=eq.${enq.id}`, { method: 'PATCH', body: JSON.stringify({ status: 'in_progress', updated_at: new Date().toISOString() }) });
-    res.json({ ok: true, message: msg, to });
+    // The email has gone: from here on never report a failure, or staff would press Send again and the customer gets it twice.
+    let msg = null, warning = null;
+    try {
+      [msg] = await sbAsUser(req, 'enquiry_messages', { method: 'POST', body: JSON.stringify({ enquiry_id: enq.id, direction: 'out', body }) });
+      if (enq.status === 'new') await sbAsUser(req, `enquiries?id=eq.${enq.id}`, { method: 'PATCH', body: JSON.stringify({ status: 'in_progress', updated_at: new Date().toISOString() }) });
+    } catch (e) {
+      console.error('enquiry reply saved-copy error:', e.message);
+      warning = 'but it couldn’t be added to the history here (it’s in the info@ Sent folder). Don’t send it again.';
+    }
+    res.json({ ok: true, message: msg || { direction: 'out', body, created_at: new Date().toISOString(), sent_by: null }, to, warning });
   } catch (err) {
     console.error('enquiry reply error:', err.message);
     res.status(500).json({ error: 'Could not send the reply: ' + err.message });
