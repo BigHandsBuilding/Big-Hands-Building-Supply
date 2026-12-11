@@ -88,11 +88,15 @@ function acceptModal(job) {
       <p style="margin-bottom:0">Full details: <a href="/connection-terms" target="_blank">connection service terms</a>.</p>
     </div>
     <label class="check"><input type="checkbox" id="m-terms"> I agree to the connection service terms.</label>
-    <p id="m-msg" class="error"></p>
+    <p id="m-msg" class="error" role="alert"></p>
     <p style="display:flex;gap:10px;flex-wrap:wrap"><button class="btn" id="m-ok">Accept job</button><button class="btn ghost" id="m-cancel">Cancel</button></p>
   </div>`;
+  const opener = document.activeElement;
   document.body.appendChild(bg);
-  const close = () => bg.remove();
+  const close = () => { bg.remove(); document.removeEventListener('keydown', onKey); if (opener && opener.focus) opener.focus(); };
+  const onKey = (e) => { if (e.key === 'Escape') close(); };
+  document.addEventListener('keydown', onKey);
+  bg.querySelector('#m-terms').focus();
   bg.querySelector('#m-cancel').onclick = close;
   bg.onclick = (e) => { if (e.target === bg) close(); };
   bg.querySelector('#m-ok').onclick = async () => {

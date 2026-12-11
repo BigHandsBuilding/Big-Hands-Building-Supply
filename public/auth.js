@@ -23,6 +23,7 @@ function friendlyError(e) {
   if (/User already registered/i.test(m)) return 'An account with this email already exists. Try logging in instead.';
   if (/rate limit/i.test(m)) return 'Too many attempts. Please wait a few minutes and try again.';
   if (/Password should be/i.test(m)) return 'Password must be at least 6 characters.';
+  if (/should be different from the old password/i.test(m)) return 'Choose a password that’s different from your current one.';
   return m;
 }
 
@@ -43,7 +44,7 @@ function renderLogin(el, { title = 'Log in to your account', intro = '', onDone 
         <div class="su" hidden><label for="a-phone">Phone</label><input id="a-phone" type="tel" autocomplete="tel"></div>
         <div><label for="a-email" id="a-email-label">Email or username</label><input id="a-email" type="text" required autocomplete="username" autocapitalize="none" spellcheck="false"></div>
         <div class="pw"><label for="a-pass">Password</label><input id="a-pass" type="password" minlength="6" required autocomplete="current-password"></div>
-        <p id="a-msg" class="error" style="margin:0"></p>
+        <p id="a-msg" class="error" role="alert" style="margin:0"></p>
         <button class="btn" id="a-btn">Log in</button>
       </form>
     </div>`;

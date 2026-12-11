@@ -24,19 +24,34 @@ async function start() {
     if (s) return renderNewPassword();
   }
   const s = await Auth.session();
-  if (!s) return renderLogin(root, { onDone: start, intro: 'View your orders, request an installer, and manage your details.' });
+  if (!s) {
+    renderLogin(root, { onDone: start, intro: 'View your orders, request an installer, and manage your details.' });
+    // An old or already-used email link (password reset, confirm email) lands here with an error: say so.
+    const h = new URLSearchParams(location.hash.slice(1));
+    if (h.get('error') || h.get('error_code')) {
+      const note = document.createElement('p'); note.className = 'error'; note.setAttribute('role', 'alert');
+      note.textContent = /expired|invalid/i.test(h.get('error_code') + ' ' + h.get('error_description'))
+        ? 'That email link has expired or was already used. ' + (qs('reset') ? 'Use “Forgot password” below to get a new one.' : 'Log in below, or use “Forgot password” if you need a new link.')
+        : 'That email link didn’t work (' + (h.get('error_description') || h.get('error')).replace(/\+/g, ' ') + '). Please try again.';
+      root.prepend(note); history.replaceState(null, '', location.pathname + location.search);
+    }
+    return;
+  }
   renderAccount();
 }
 
 function renderNewPassword() {
   root.innerHTML = `<div class="contact-card" style="max-width:520px;margin:0 auto"><h2 style="margin-top:0">Choose a new password</h2>
     <form class="form" id="np" style="grid-template-columns:1fr"><div><label for="np-pass">New password</label><input id="np-pass" type="password" minlength="6" required autocomplete="new-password"></div>
-    <p id="np-msg" class="error"></p><button class="btn">Save password</button></form></div>`;
+    <p id="np-msg" class="error" role="alert"></p><button class="btn">Save password</button></form></div>`;
   document.getElementById('np').onsubmit = async (e) => {
     e.preventDefault();
+    const btn = e.target.querySelector('button'); if (btn.disabled) return; btn.disabled = true;
     const { error } = await sb.auth.updateUser({ password: document.getElementById('np-pass').value });
+    btn.disabled = false;
     if (error) return document.getElementById('np-msg').textContent = friendlyError(error);
     history.replaceState(null, '', '/account'); renderAccount();
+    if (typeof toast === 'function') toast('Password updated ✔'); else alert('Password updated.');
   };
 }
 
@@ -53,7 +68,7 @@ async function renderAccount() {
     <div class="tabs"><button data-tab="orders" class="active">My orders</button><button data-tab="jobs">Installer requests</button><button data-tab="details">My details</button></div>
     <div id="tab"></div>
     <p style="margin-top:32px"><button class="btn ghost" onclick="Auth.signOut()">Log out</button></p>`;
-  const tabs = { orders: renderOrders, jobs: renderJobs, details: () => renderDetails(p) };
+  const tabs = { orders: renderOrders, jobs: () => renderJobs(p), details: () => renderDetails(p) };
   root.querySelectorAll('[data-tab]').forEach((b) => b.onclick = () => {
     root.querySelectorAll('[data-tab]').forEach((x) => x.classList.toggle('active', x === b));
     tabs[b.dataset.tab]();
@@ -94,10 +109,11 @@ function progressHtml(p) {
     <strong style="display:block;margin-top:6px;color:var(--brand)">${esc(p.text)}</strong></div>`;
 }
 
-async function renderJobs() {
+async function renderJobs(p) {
+  p = p || await Auth.profile();
   const tab = document.getElementById('tab'), seq = ++tabSeq;
   tab.innerHTML = 'Loading…';
-  const { data: jobs, error } = await sb.from('jobs').select('*, job_contacts(*), tradie:profiles!jobs_tradie_id_fkey(full_name, business_name, phone, email)').order('created_at', { ascending: false });
+  const { data: jobs, error } = await sb.from('jobs').select('*, job_contacts(*), tradie:profiles!jobs_tradie_id_fkey(full_name, business_name, phone, email)').eq('customer_id', p.id).order('created_at', { ascending: false });
   if (seq !== tabSeq) return;
   if (error) { tab.innerHTML = `<p class="error">${esc(friendlyError(error))}</p>`; return; }
   tab.innerHTML = `<p><a class="btn" href="/post-job">+ Request an installer</a></p>` + (jobs.length ? jobs.map((j) => `
@@ -113,7 +129,7 @@ async function renderJobs() {
   tab.querySelectorAll('[data-close]').forEach((b) => b.onclick = async () => {
     if (!confirm('Withdraw this installer request?')) return;
     const { error } = await sb.rpc('close_job', { p_job_id: +b.dataset.close });
-    if (error) alert(friendlyError(error)); renderJobs();
+    if (error) alert(friendlyError(error)); renderJobs(p);
   });
 }
 

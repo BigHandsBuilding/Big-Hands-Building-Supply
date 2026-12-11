@@ -45,7 +45,7 @@ async function start() {
         </div>
         <label class="check"><input type="checkbox" id="j-terms" required> I have read and agree to the connection service terms, and consent to my contact details being shared with the tradie who accepts this job.</label>
       </div>
-      <div class="full"><p id="j-msg" class="error"></p><button class="btn" id="j-btn">Post job request</button></div>
+      <div class="full"><p id="j-msg" class="error" role="alert"></p><button class="btn" id="j-btn">Post job request</button></div>
     </form>`;
   document.getElementById('job').onsubmit = submit;
 }
