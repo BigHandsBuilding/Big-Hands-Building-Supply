@@ -112,7 +112,8 @@ app.get('/api/config', (req, res) => res.json({ stripeEnabled: !!stripe }));
 // Check a cart sent from the browser against the catalogue. Prices always come from the server
 // (including quantity price tiers, e.g. silicone by the box).
 function readCart(body, promos) {
-  const items = Array.isArray(body && body.items) ? body.items.slice(0, 100) : [];
+  const items = Array.isArray(body && body.items) ? body.items : [];
+  if (items.length > 100) return { error: 'That’s more than 100 different items for one online order — please split it into two orders, or call 1300 242 799 and we’ll put it through for you.' };
   const byId = new Map();
   for (const item of items) {
     const found = variants.get(String(item.variantId));

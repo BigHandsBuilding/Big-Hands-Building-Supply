@@ -79,7 +79,8 @@ const inStock = (p) => p.variants.some((v) => v.available);
 // everything in the order that the promotion covers (promoQty).
 function promoPercent(promo, qty) {
   if (!promo) return 0;
-  if (promo.tiers && promo.tiers.length) return promo.tiers.reduce((pc, t) => (qty >= t.min ? Math.max(pc, t.percent) : pc), 0);
+  // A "buy more" deal never takes away a flat sale running on the same product (`floor`).
+  if (promo.tiers && promo.tiers.length) return promo.tiers.reduce((pc, t) => (qty >= t.min ? Math.max(pc, t.percent) : pc), promo.floor || 0);
   return promo.percent || 0;
 }
 function unitPrice(variant, qty, promo = variant.promo, promoQty = qty) {
@@ -91,13 +92,15 @@ function unitPrice(variant, qty, promo = variant.promo, promoQty = qty) {
 }
 // Best running promotion for a product (mirrors lib/promotions.js).
 function promoFor(product, promos) {
-  let best = null;
+  let best = null, flat = null;
   for (const p of promos || []) {
     const hit = p.scope === 'all' || (p.scope === 'products' && p.handles.includes(product.handle)) ||
       (p.scope === 'categories' && p.categories.some((c) => product.categories.includes(c)));
     if (hit && (!best || p.percent > best.percent)) best = p;
+    if (hit && !p.tiers && (!flat || p.percent > flat.percent)) flat = p;
   }
-  return best && { id: best.id, name: best.name, percent: best.percent, ends: best.ends_on, tiers: best.tiers || null, unit: best.unit || '' };
+  return best && { id: best.id, name: best.name, percent: best.percent, ends: best.ends_on, tiers: best.tiers || null, unit: best.unit || '',
+    floor: best.tiers && flat ? flat.percent : 0, floorName: best.tiers && flat ? flat.name : '' };
 }
 // "20+ sheets 10% off · 30+ sheets 15% off"
 const tierText = (promo) => (promo.tiers || []).map((t) => `${t.min}+ ${promo.unit || 'items'} ${t.percent}% off`).join(' · ');
@@ -106,7 +109,7 @@ function priceHtml(p) {
   const i = priceInfo(p);
   if (i.onRequest) return '<span class="price" style="font-size:16px">Price on request</span>';
   return `<span class="price">${i.from ? '<small>From </small>' : ''}${money(i.min)}</span>` +
-    (p.promo ? (p.promo.tiers ? ` <span class="sale-tag">Buy more, save up to ${p.promo.percent}%</span>` : ` <s class="muted">${money(i.was)}</s> <span class="sale-tag">${p.promo.percent}% off</span>`) : '');
+    (p.promo ? (p.promo.tiers ? (p.promo.floor ? ` <s class="muted">${money(i.was)}</s> <span class="sale-tag">${p.promo.floor}% off · buy more, save up to ${p.promo.percent}%</span>` : ` <span class="sale-tag">Buy more, save up to ${p.promo.percent}%</span>`) : ` <s class="muted">${money(i.was)}</s> <span class="sale-tag">${p.promo.percent}% off</span>`) : '');
 }
 function productCard(p) {
   const url = `/product?handle=${encodeURIComponent(p.handle)}`;

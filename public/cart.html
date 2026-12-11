@@ -74,12 +74,13 @@ async function render() {
         <td class="hide-sm"><img src="${esc(thumb(r.variant.image || r.product.images[0]) || '/img/logo.png')}" alt=""></td>
         <td><a href="/product?handle=${encodeURIComponent(r.product.handle)}">${esc(r.product.title)}</a>
           ${r.variant.options.length && r.variant.title !== r.product.title ? `<div class="muted">${esc(r.variant.title)}</div>` : ''}
-          ${r.unit < r.variant.price ? `<div class="stock">${r.pc > 0 && r.unit === Math.round(r.variant.price * (100 - r.pc)) / 100 ? `${r.pc}% off – ${esc(r.variant.promo.name)}${r.variant.promo.tiers ? ` (${r.pq} ${esc(r.variant.promo.unit || 'items')} in this order)` : ''}` : 'Bulk price applied'}: ${money(r.unit)} each (was ${money(r.variant.price)})</div>` : ''}
+          ${r.unit < r.variant.price ? `<div class="stock">${r.pc > 0 && r.unit === Math.round(r.variant.price * (100 - r.pc)) / 100 ? (() => { const pr = r.variant.promo, onFloor = pr.tiers && pr.floor && !pr.tiers.some((t) => r.pq >= t.min && t.percent > pr.floor);
+            return onFloor ? `${r.pc}% off – ${esc(pr.floorName)}` : `${r.pc}% off – ${esc(pr.name)}${pr.tiers ? ` (${r.pq} ${esc(pr.unit || 'items')} in this order)` : ''}`; })() : 'Bulk price applied'}: ${money(r.unit)} each (was ${money(r.variant.price)})</div>` : ''}
           ${(r.variant.tiers || []).length && r.qty < r.variant.tiers[0].minQty && r.variant.tiers[0].price < r.unit ? `<div class="muted">Buy ${r.variant.tiers[0].minQty}+ for ${money(r.variant.tiers[0].price)} each</div>` : ''}
           ${promoHint(r)}
           ${!r.variant.available ? '<div class="error">Sold out – please remove</div>' : ''}</td>
         <td class="hide-sm">${money(r.unit)}</td>
-        <td><input type="number" min="1" value="${r.qty}" data-v="${esc(r.variantId)}" class="q" aria-label="Quantity"></td>
+        <td><input type="number" min="1" value="${r.qty}" data-v="${esc(r.variantId)}" class="q" aria-label="Quantity of ${esc(r.product.title)}"></td>
         <td><strong>${money(r.unit * r.qty)}</strong></td>
         <td><button class="remove" data-v="${esc(r.variantId)}">✕ Remove</button></td>
       </tr>`).join('')}
@@ -97,7 +98,7 @@ async function render() {
             ? `<select id="sub">${quote.suburbs.map((x) => `<option ${x === suburb ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select>`
             : `<input id="sub" value="${esc(suburb)}" autocomplete="address-level2">`}</div>
         </div>
-        ${quoteErr ? `<p class="error">${esc(quoteErr)}</p>` : ''}
+        ${quoteErr ? `<p class="error" role="alert">${esc(quoteErr)}</p>` : ''}
         ${quote ? (quote.payOnline
           ? `<p class="stock" style="font-size:16px"><strong>Delivery to ${esc(suburb || quote.suburbs[0])} ${esc(quote.postcode)}: ${money(quote.fee)}</strong> <span class="muted">(${esc(quote.message)}, inc GST)</span></p>`
           : `<div class="alert"><strong>Delivery to ${esc(quote.postcode)} is priced by our office.</strong> ${esc(quote.message)} Choose <em>Order now, pay in person</em> below and we’ll call you with the delivery cost, or call 1300 242 799.</div>`) : ''}
@@ -116,7 +117,7 @@ async function render() {
     <div class="row total"><span>Total</span><span>${money(total)}</span></div>
     <p class="muted" style="margin:4px 0 16px">Includes GST of ${money(total / 11)}</p>
     ${stripeEnabled ? '' : '<div class="alert">Ordering online isn’t switched on yet. Call 1300 242 799 to order.</div>'}
-    <p id="err" class="error"></p>
+    <p id="err" class="error" role="alert"></p>
     <button class="btn block" id="checkout" ${canPayOnline ? '' : 'disabled'}>Pay online now →</button>
     <p class="muted" style="text-align:center;margin:8px 0 14px">🔒 Card, Apple Pay, Google Pay, Afterpay &amp; Zip</p>
     <button class="btn ghost block" id="inperson-btn" ${canInPerson ? '' : 'disabled'}>${fulfilment === 'delivery' ? 'Order now, pay before delivery' : 'Order now, pay in person'}</button>
@@ -136,7 +137,7 @@ async function render() {
       ${fulfilment === 'delivery' ? `<div class="full"><label for="ip-address">Street address in ${esc(suburb || '')} ${esc(postcode)}</label><input id="ip-address" name="address" required autocomplete="address-line1" placeholder="e.g. 12 Smith Street"></div>` : ''}
       <div class="full"><label for="ip-notes">Notes (optional)</label><textarea id="ip-notes" name="notes" rows="3" placeholder="Preferred day/time, cut lengths, site access…"></textarea></div>
       <input name="hp_x9" tabindex="-1" autocomplete="off" style="position:absolute;left:-9999px" aria-hidden="true">
-      <div class="full"><p id="ip-err" class="error"></p><button class="btn" type="submit" id="ip-submit">Place order – ${money(total)}${fulfilment === 'delivery' && !deliveryKnown ? ' + delivery' : ''}</button></div>
+      <div class="full"><p id="ip-err" class="error" role="alert"></p><button class="btn" type="submit" id="ip-submit">Place order – ${money(total)}${fulfilment === 'delivery' && !deliveryKnown ? ' + delivery' : ''}</button></div>
     </form>
   </div>`;
 
