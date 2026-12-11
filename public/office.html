@@ -1071,6 +1071,8 @@ async function renderDriverPay(host) {
       <div class="full"><button class="btn">Save rates</button> <span class="muted">Only office logins can see these.${rates.updated_by ? ` Last changed by ${esc(rates.updated_by)}.` : ''}</span></div>
     </form>
     ${rateSet ? '' : '<p class="error">Enter the hourly rate and the delivery fee above to see pay amounts.</p>'}
+    ${(() => { const n = people.length > 1 ? trips.filter((t) => !t.trip_driver).length : 0;
+      return n ? `<p class="error">⚠ ${n} trip${n === 1 ? '' : 's'} this week ${n === 1 ? 'has' : 'have'} no driver recorded (started from an office login), so ${n === 1 ? 'it isn’t' : 'they aren’t'} counted on anyone’s pay. Check the Deliveries tab and add ${n === 1 ? 'it' : 'them'} by hand if needed.</p>` : ''; })()}
     <div class="run-top" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:18px 0 10px">
       <button class="btn ghost" data-wk="-7">‹ Prev week</button><strong>Week of ${new Date(payWeek + 'T00:00').toLocaleDateString('en-AU', { day: 'numeric', month: 'long', year: 'numeric' })}</strong><button class="btn ghost" data-wk="7">Next week ›</button>
       ${people.length > 1 ? `<select id="pay-driver">${people.map((d) => `<option value="${d.id}" ${d.id === payDriver ? 'selected' : ''}>${esc(nameOf(d))}</option>`).join('')}</select>` : people[0] ? `<span>Driver: <strong>${esc(nameOf(people[0]))}</strong></span>` : ''}
