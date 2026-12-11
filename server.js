@@ -26,7 +26,12 @@ for (const product of catalog.products) for (const v of product.variants) varian
 
 const app = express();
 app.use(express.json({ limit: '100kb' }));
-app.use(express.static(path.join(__dirname, 'public'), { extensions: ['html'] }));
+// Static pages, scripts and styles only change when a new version is deployed (which clears Vercel's cache),
+// so let the CDN keep them; browsers still check for a new copy each visit (max-age=0). The driver app's
+// service worker must never be held back.
+app.use(express.static(path.join(__dirname, 'public'), { extensions: ['html'], setHeaders: (res, file) => {
+  res.setHeader('Cache-Control', /driver-sw\.js$/.test(file) ? 'no-cache' : 'public, max-age=0, s-maxage=3600, stale-while-revalidate=86400');
+} }));
 
 app.get('/api/catalog', async (req, res) => {
   const promotions = await activePromotions();
