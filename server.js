@@ -983,18 +983,35 @@ async function calendarBookings(req, fromDay, toDay) {
 // Each drop becomes its own stop (id cal:<event>#1, #2 …) so it's packed, signed for and paid separately,
 // and they're marked to go on the same trip. Details typed in the office (address, phone, packing list) belong
 // per drop are kept in the booking's `drops` list (one entry per drop, in order).
+// Suburb and any note from one booking title or drop: "Inv 45872 Granville", "Inv45437 in Five Dock",
+// "Inv45898/Auburn-bring labor" (→ Auburn, note "bring labor"), "Inv45814,45593&45457/Willoughby".
+function calendarPlace(text) {
+  let t = String(text || '').replace(/^\s*(canceled|cancelled)\s*:\s*/i, '')
+    .replace(/^(inv(oice)?)?\s*#?\s*\d{4,}(\s*[,&]\s*(inv\s*)?\d{4,})*\s*[\/:,-]?\s*/i, '').replace(/^in\s+/i, '').trim();
+  let note = null;
+  const m = t.match(/^([A-Za-z][A-Za-z' .]*?)\s*-\s*([a-z].*)$/);
+  if (m) { t = m[1].trim(); note = m[2].trim(); }
+  return { suburb: t || null, note };
+}
 function splitCalendar(rows) {
   const out = [];
   for (const r of rows) {
     const parts = String(r.subject || '').split('+').map((p) => p.trim()).filter(Boolean);
     const refs = parts.map((p) => (p.match(/\d{4,}/) || [])[0]);
-    if (parts.length < 2 || refs.some((x) => !x)) { out.push(r); continue; }
+    if (parts.length < 2 || refs.some((x) => !x)) {
+      // Single booking: fix up the suburb when the hourly import couldn't read it (no "/" in the title, or a note after a dash).
+      const pl = calendarPlace(r.subject);
+      if (pl.suburb && (!r.suburb || r.suburb.includes('-') || r.suburb.includes('+')) && !r.address && !r.location)
+        out.push({ ...r, suburb: pl.suburb, notes: [r.notes, pl.note].filter(Boolean).join(' · ') || null });
+      else out.push(r);
+      continue;
+    }
     parts.forEach((p, i) => {
       const d = (Array.isArray(r.drops) && r.drops[i]) || {};
-      const suburb = p.replace(/^(inv(oice)?)?\s*#?\s*\d{4,}\s*[\/:,-]?\s*/i, '').trim();
+      const pl = calendarPlace(p), suburb = pl.suburb || '';
       out.push({ ...r, event_id: `${r.event_id}#${i + 1}`, calEventId: r.event_id, part: i + 1, parts: parts.length,
         subject: (/^inv/i.test(p) ? p : 'Inv' + p).replace(/\s+/g, ' '), invoice_refs: refs[i], suburb, address: d.address || null, location: null,
-        customer_name: d.customer_name || null, phone: d.phone || r.phone || null, notes: d.notes || r.notes || null,
+        customer_name: d.customer_name || null, phone: d.phone || r.phone || null, notes: d.notes || r.notes || pl.note || null,
         items: Array.isArray(d.items) ? d.items : [], tripGroup: r.event_id });
     });
   }
